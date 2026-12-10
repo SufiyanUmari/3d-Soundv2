@@ -1,0 +1,16 @@
+{
+  "name": "vocal3d-studio",
+  "version": "1.0.0",
+  "description": "Pro Vocal 3D & Visualizer Video Studio Android App",
+  "main": "www/index.html",
+  "scripts": {
+    "build": "echo 'Static web assets ready'"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.1.2"
+  }
+}

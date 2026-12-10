@@ -1,0 +1,9 @@
+{
+  "appId": "com.vocal3d.studio",
+  "appName": "Vocal 3D Studio",
+  "webDir": "www",
+  "bundledWebRuntime": false,
+  "android": {
+    "allowMixedContent": true
+  }
+}

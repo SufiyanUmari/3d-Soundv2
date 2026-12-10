@@ -1,0 +1,1114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pro Vocal 3D & Visualizer Video Studio</title>
+  <link rel="stylesheet" href="style.css" />
+  <!-- LameJS for fast MP3 encoding -->
+  <script src="https://cdn.jsdelivr.net/npm/lamejs@1.2.1/lame.min.js"></script>
+  <!-- MP4 Muxer for Fast Offline Video Rendering -->
+  <script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.min.js"></script>
+</head>
+<body>
+
+  <!-- Hidden File Inputs -->
+  <input type="file" id="audioFileInput" accept="audio/*" style="display:none" />
+  <input type="file" id="audioPresetImportInput" accept=".json,application/json" style="display:none" />
+  <input type="file" id="videoPresetImportInput" accept=".json,application/json" style="display:none" />
+  <input type="file" id="bgImageInput" accept="image/*" style="display:none" />
+  <input type="file" id="logoImageInput" accept="image/*" style="display:none" />
+
+  <!-- TOP BAR -->
+  <div class="top-bar">
+    <div class="header-row">
+      <div class="app-title">🎙️ Vocal<span>3D</span> Studio</div>
+      <div class="top-actions">
+        <button class="btn btn-toggle-pill" id="trimToggleBtn" title="Audacity Edit & Trim Tools">✂️ Edit</button>
+        <button class="btn btn-toggle-pill" id="bypassBtn" title="Compare Original vs Processed">A/B</button>
+        <button class="btn" id="openSettingsBtn" title="Default Studio Settings">⚙️</button>
+        <button class="btn btn-primary" id="uploadBtn">📂 Audio</button>
+      </div>
+    </div>
+
+    <!-- 2-MODE MAIN SWITCHER + VIDEO POWER OFF TOGGLE -->
+    <div class="main-mode-bar">
+      <button class="main-mode-btn active-audio" id="modeAudioBtn" onclick="switchStudioMode('audio')">
+        🎙️ Audio Studio
+      </button>
+      <div class="video-mode-wrap">
+        <button class="main-mode-btn" id="modeVideoBtn" onclick="switchStudioMode('video')" style="flex:1;">
+          🎬 Video Studio
+        </button>
+        <button class="btn-video-power on" id="videoMasterToggleBtn" title="Turn Video Visualizer ON/OFF (Save Battery & CPU)" onclick="toggleVideoEnginePower(event)">
+          ON
+        </button>
+      </div>
+    </div>
+
+    <!-- Zoomable Audacity-Style Waveform -->
+    <div class="waveform-scroll-wrap" id="waveformScrollWrap">
+      <div class="waveform-box" id="waveformBox">
+        <canvas id="waveformCanvas"></canvas>
+        <div class="playhead" id="playhead"></div>
+        <div class="selection-overlay" id="selectionOverlay">
+          <div class="sel-handle left" id="selHandleLeft">◀</div>
+          <div class="sel-handle right" id="selHandleRight">▶</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- AUDACITY-STYLE EDIT & TRIM TOOLBAR -->
+    <div class="audacity-toolbar" id="audacityToolbar">
+      <div class="edit-row" style="justify-content: space-between;">
+        <span style="font-size:0.71rem; color:#fde68a;">
+          <strong id="selStartLabel">0:00</strong> → <strong id="selEndLabel">0:00</strong> (<span id="selDurLabel">0:00</span>)
+        </span>
+        <div style="display:flex; gap:4px; align-items:center;">
+          <button type="button" class="edit-btn blue" id="zoomOutBtn" title="Zoom Out">🔍−</button>
+          <span id="zoomLevelLabel" style="font-size:0.69rem; color:var(--text-muted); min-width:34px; text-align:center;">100%</span>
+          <button type="button" class="edit-btn blue" id="zoomInBtn" title="Zoom In">🔍+</button>
+          <button type="button" class="edit-btn" id="zoomSelBtn" title="Fit Selection">⤢ Fit Sel</button>
+          <button type="button" class="edit-btn" id="zoomResetBtn" title="Reset Zoom">100%</button>
+        </div>
+      </div>
+
+      <div class="edit-row">
+        <button type="button" class="edit-btn gold" id="playSelectionBtn">▶ Play Sel</button>
+        <button type="button" class="edit-btn green" id="trimKeepBtn" title="Keep Only Selected Part">✂️ Trim</button>
+        <button type="button" class="edit-btn danger" id="cutDeleteBtn" title="Delete Selected Part">🗑️ Cut</button>
+        <button type="button" class="edit-btn blue" id="reduceVolBtn" title="Reduce or Adjust Volume of Selection">🔉 Reduce Vol</button>
+        <button type="button" class="edit-btn" id="silenceBtn" title="Mute Selection to 0%">🤫 Silence</button>
+        <button type="button" class="edit-btn" id="fadeInBtn" title="Smooth Fade In">📈 Fade In</button>
+        <button type="button" class="edit-btn" id="fadeOutBtn" title="Smooth Fade Out">📉 Fade Out</button>
+        <button type="button" class="edit-btn" id="undoEditBtn" title="Undo Last Edit" disabled>↩️ Undo</button>
+      </div>
+    </div>
+
+    <!-- Transport + Numeric Master Volume -->
+    <div class="transport-row">
+      <div class="play-controls">
+        <button class="btn-play" id="playPauseBtn">▶</button>
+        <button class="btn" id="stopBtn" style="padding: 5px 8px;">⏹</button>
+        <div class="time-display"><span id="curTime">0:00</span> / <span id="durTime">0:00</span></div>
+      </div>
+
+      <div class="master-vol">
+        <label>Vol <span id="masterGainVal">100%</span></label>
+        <input type="range" id="masterGain" min="0" max="2" step="0.05" value="1" />
+      </div>
+    </div>
+  </div>
+
+  <!-- DYNAMIC PRESETS RIBBON -->
+  <div class="presets-bar" id="presetsBar"></div>
+
+  <!-- STICKY LIVE VIDEO PREVIEW -->
+  <div class="sticky-video-stage" id="stickyVideoStage">
+    <canvas id="vizPreviewCanvas" width="640" height="360"></canvas>
+    <div class="pick-banner" id="pickBanner">💉 Tap anywhere on the preview image above to pick its color!</div>
+  </div>
+
+  <!-- CENTER WORKSPACE -->
+  <div class="workspace" id="workspace">
+    <div class="empty-state" id="emptyState">
+      <h3>آڈیو فائل منتخب کریں</h3>
+      <p>MP3, WAV, M4A اپ لوڈ کریں۔ اوپر سے <strong>Audio Studio</strong> یا <strong>Video Studio</strong> منتخب کریں۔</p>
+      <button class="btn btn-primary" onclick="document.getElementById('audioFileInput').click()">📂 Select Audio File</button>
+    </div>
+
+    <!-- ================= AUDIO STUDIO PANELS ================= -->
+
+    <!-- A1. 7-BAND EQ PANEL -->
+    <div class="panel-card" id="panel-eq">
+      <div class="panel-header">
+        <span class="panel-title">🎚️ 7-Band Equalizer & Compressor</span>
+        <label class="switch-wrap">
+          <span>Active</span>
+          <input type="checkbox" class="toggle-switch" id="eqToggle" checked />
+        </label>
+      </div>
+
+      <div class="eq-presets">
+        <button class="btn" onclick="applyEqCurve('flat')">Flat</button>
+        <button class="btn" onclick="applyEqCurve('vocal')">Vocal Clarity</button>
+        <button class="btn" onclick="applyEqCurve('soothing')">Soothing Warm</button>
+        <button class="btn" onclick="applyEqCurve('crisp')">Studio Crisp</button>
+      </div>
+
+      <div class="eq-scroll-container">
+        <div class="eq-grid" id="eqGrid"></div>
+      </div>
+
+      <div class="control-group" style="margin-top: 11px; margin-bottom: 0;">
+        <div class="control-label">
+          <span>Vocal Compressor (Auto Level Balance)</span>
+          <span class="control-val" id="compVal">40%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('compAmount', -5)">−</button>
+          <input type="range" id="compAmount" min="0" max="100" step="1" value="40" />
+          <button type="button" class="step-btn" onclick="stepSlider('compAmount', 5)">+</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- A2. 7-BAND MULTIBAND NOISE GATE PANEL (ZERO-LOCK GAIN ENGINE) -->
+    <div class="panel-card" id="panel-gate">
+      <div class="panel-header">
+        <span class="panel-title">🚪 7-Band Noise Gate & Cleaner</span>
+        <label class="switch-wrap">
+          <span>Active</span>
+          <input type="checkbox" class="toggle-switch" id="gateToggle" />
+        </label>
+      </div>
+
+      <div class="eq-presets">
+        <button class="btn" onclick="applyGatePreset('gentle')">Gentle Breath Clean</button>
+        <button class="btn" onclick="applyGatePreset('fan')">AC / Fan Rumble Cut</button>
+        <button class="btn" onclick="applyGatePreset('hiss')">Mic Hiss Remover</button>
+        <button class="btn" onclick="applyGatePreset('reset')">Reset (0 dB)</button>
+      </div>
+
+      <div class="eq-scroll-container">
+        <div class="eq-grid" id="gateGrid"></div>
+      </div>
+
+      <div class="control-group" style="margin-top: 11px; margin-bottom: 0;">
+        <div class="control-label">
+          <span>Auto Silence Gate Threshold (Mute Quiet Pauses)</span>
+          <span class="control-val purple" id="autoGateThreshVal">Off (-80 dB)</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('autoGateThresh', -3)">−</button>
+          <input type="range" class="purple-slider" id="autoGateThresh" min="-80" max="-20" step="1" value="-80" />
+          <button type="button" class="step-btn" onclick="stepSlider('autoGateThresh', 3)">+</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- A3. BANDLAB-STYLE DUAL REVERB RACK & PRO SPACE CONTROLS -->
+    <div class="panel-card" id="panel-reverb">
+      <div class="panel-header">
+        <span class="panel-title">🌌 BandLab Multi-Layer Reverb Rack</span>
+        <label class="switch-wrap">
+          <span>Master Active</span>
+          <input type="checkbox" class="toggle-switch" id="revToggle" checked />
+        </label>
+      </div>
+
+      <!-- UNIT 1: PRIMARY SPACE -->
+      <div class="sub-section-box" style="margin-top:0;">
+        <div class="sub-section-title">
+          <span>🏛️ Unit 1: Primary Hall / Room Space</span>
+          <label class="switch-wrap">
+            <span>ON</span>
+            <input type="checkbox" class="toggle-switch" id="rev1Toggle" checked />
+          </label>
+        </div>
+
+        <div class="seg-group">
+          <button type="button" class="seg-btn active" id="rev1TypeHall" onclick="setRev1Type('hall')">🕌 Grand Hall</button>
+          <button type="button" class="seg-btn" id="rev1TypeRoom" onclick="setRev1Type('room')">🎙️ Studio Room</button>
+          <button type="button" class="seg-btn" id="rev1TypeCathedral" onclick="setRev1Type('cathedral')">🌌 Cathedral</button>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Unit 1 Mix Level</span>
+            <span class="control-val" id="revMixVal">34%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revMix', -2)">−</button>
+            <input type="range" id="revMix" min="0" max="90" step="1" value="34" />
+            <button type="button" class="step-btn" onclick="stepSlider('revMix', 2)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group" style="margin-bottom:0;">
+          <div class="control-label">
+            <span>Unit 1 Decay Time</span>
+            <span class="control-val" id="decayVal">2.6s</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revDecay', -0.2)">−</button>
+            <input type="range" id="revDecay" min="0.4" max="6.5" step="0.1" value="2.6" />
+            <button type="button" class="step-btn" onclick="stepSlider('revDecay', 0.2)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- UNIT 2: PARALLEL PLATE / SHIMMER / SPRING LAYER (RUNS SIMULTANEOUSLY!) -->
+      <div class="sub-section-box">
+        <div class="sub-section-title">
+          <span>✨ Unit 2: Parallel Plate / Shimmer Layer</span>
+          <label class="switch-wrap">
+            <span>ON</span>
+            <input type="checkbox" class="toggle-switch" id="rev2Toggle" />
+          </label>
+        </div>
+
+        <div class="seg-group">
+          <button type="button" class="seg-btn active purple" id="rev2TypePlate" onclick="setRev2Type('plate')">💿 Warm Plate</button>
+          <button type="button" class="seg-btn" id="rev2TypeShimmer" onclick="setRev2Type('shimmer')">🌟 Shimmer Glow</button>
+          <button type="button" class="seg-btn" id="rev2TypeSpring" onclick="setRev2Type('spring')">🌀 Vintage Spring</button>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Unit 2 Mix Level (Blends with Unit 1)</span>
+            <span class="control-val purple" id="rev2MixVal">24%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('rev2Mix', -2)">−</button>
+            <input type="range" class="purple-slider" id="rev2Mix" min="0" max="85" step="1" value="24" />
+            <button type="button" class="step-btn" onclick="stepSlider('rev2Mix', 2)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group" style="margin-bottom:0;">
+          <div class="control-label">
+            <span>Unit 2 Decay Time</span>
+            <span class="control-val purple" id="rev2DecayVal">3.8s</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('rev2Decay', -0.2)">−</button>
+            <input type="range" class="purple-slider" id="rev2Decay" min="0.5" max="7.5" step="0.1" value="3.8" />
+            <button type="button" class="step-btn" onclick="stepSlider('rev2Decay', 0.2)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- PRO STUDIO REVERB SHAPING -->
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>🎛️ Pro Space, Early Reflections & Ducking</span></div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Width of Hall (Stereo Spread)</span>
+            <span class="control-val" id="hallWidthVal">85%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('hallWidth', -5)">−</button>
+            <input type="range" id="hallWidth" min="0" max="100" step="1" value="85" />
+            <button type="button" class="step-btn" onclick="stepSlider('hallWidth', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>3D Spatial Audio (Surround Depth)</span>
+            <span class="control-val" id="widthVal">140%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('spatialWidth', -5)">−</button>
+            <input type="range" id="spatialWidth" min="100" max="200" step="1" value="140" />
+            <button type="button" class="step-btn" onclick="stepSlider('spatialWidth', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Pre-Delay (Vocal Clarity Gap)</span>
+            <span class="control-val" id="predelayVal">30ms</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revPredelay', -5)">−</button>
+            <input type="range" id="revPredelay" min="0" max="120" step="5" value="30" />
+            <button type="button" class="step-btn" onclick="stepSlider('revPredelay', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Early Reflections (Room Presence)</span>
+            <span class="control-val green" id="earlyRefVal">35%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('earlyRef', -5)">−</button>
+            <input type="range" class="green-slider" id="earlyRef" min="0" max="100" step="5" value="35" />
+            <button type="button" class="step-btn" onclick="stepSlider('earlyRef', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Diffusion / Density (Smoothness)</span>
+            <span class="control-val gold" id="revDiffusionVal">85%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revDiffusion', -5)">−</button>
+            <input type="range" class="gold-slider" id="revDiffusion" min="20" max="100" step="5" value="85" />
+            <button type="button" class="step-btn" onclick="stepSlider('revDiffusion', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Sidechain Vocal Ducking (Auto Clarity)</span>
+            <span class="control-val purple" id="revDuckingVal">25%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revDucking', -5)">−</button>
+            <input type="range" class="purple-slider" id="revDucking" min="0" max="80" step="5" value="25" />
+            <button type="button" class="step-btn" onclick="stepSlider('revDucking', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Target Frequency</span>
+            <span class="control-val gold" id="revTargetFreqVal">2200 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revTargetFreq', -100)">−</button>
+            <input type="range" class="gold-slider" id="revTargetFreq" min="150" max="8000" step="50" value="2200" />
+            <button type="button" class="step-btn" onclick="stepSlider('revTargetFreq', 100)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Reverb Amount at Target Freq</span>
+            <span class="control-val gold" id="revTargetGainVal">+3.0 dB</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revTargetGain', -0.5)">−</button>
+            <input type="range" class="gold-slider" id="revTargetGain" min="-12" max="12" step="0.5" value="3" />
+            <button type="button" class="step-btn" onclick="stepSlider('revTargetGain', 0.5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Low-Cut (Remove Bass Mud)</span>
+            <span class="control-val" id="revLowCutVal">140 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revLowCut', -20)">−</button>
+            <input type="range" id="revLowCut" min="40" max="600" step="10" value="140" />
+            <button type="button" class="step-btn" onclick="stepSlider('revLowCut', 20)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group" style="margin-bottom: 0;">
+          <div class="control-label">
+            <span>High-Cut / Damping</span>
+            <span class="control-val" id="revHighCutVal">5200 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('revHighCut', -200)">−</button>
+            <input type="range" id="revHighCut" min="1500" max="12000" step="100" value="5200" />
+            <button type="button" class="step-btn" onclick="stepSlider('revHighCut', 200)">+</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- A4. ECHO / PING-PONG DELAY PANEL -->
+    <div class="panel-card" id="panel-echo">
+      <div class="panel-header">
+        <span class="panel-title">🔁 Echo & Ping-Pong Delay</span>
+        <label class="switch-wrap">
+          <span>Active</span>
+          <input type="checkbox" class="toggle-switch" id="echoToggle" />
+        </label>
+      </div>
+
+      <div class="seg-group">
+        <button class="seg-btn active" id="modePingPong" onclick="setEchoMode('pingpong')">🎧 Ping-Pong (L ↔ R)</button>
+        <button class="seg-btn" id="modeClassic" onclick="setEchoMode('classic')">🔊 Classic Stereo</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Delay Time</span>
+          <span class="control-val" id="delayTimeVal">340ms</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('echoTime', -10)">−</button>
+          <input type="range" id="echoTime" min="80" max="900" step="10" value="340" />
+          <button type="button" class="step-btn" onclick="stepSlider('echoTime', 10)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Feedback (Repeats)</span>
+          <span class="control-val" id="feedbackVal">30%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('echoFeedback', -2)">−</button>
+          <input type="range" id="echoFeedback" min="0" max="75" step="1" value="30" />
+          <button type="button" class="step-btn" onclick="stepSlider('echoFeedback', 2)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Echo Mix Level</span>
+          <span class="control-val" id="echoMixVal">22%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('echoMix', -2)">−</button>
+          <input type="range" id="echoMix" min="0" max="80" step="1" value="22" />
+          <button type="button" class="step-btn" onclick="stepSlider('echoMix', 2)">+</button>
+        </div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>🎯 Echo Frequency Target & Tone</span></div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Target Frequency</span>
+            <span class="control-val gold" id="echoTargetFreqVal">1800 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('echoTargetFreq', -100)">−</button>
+            <input type="range" class="gold-slider" id="echoTargetFreq" min="200" max="6500" step="50" value="1800" />
+            <button type="button" class="step-btn" onclick="stepSlider('echoTargetFreq', 100)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Echo Amount at Target Freq</span>
+            <span class="control-val gold" id="echoTargetGainVal">+2.0 dB</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('echoTargetGain', -0.5)">−</button>
+            <input type="range" class="gold-slider" id="echoTargetGain" min="-12" max="12" step="0.5" value="2" />
+            <button type="button" class="step-btn" onclick="stepSlider('echoTargetGain', 0.5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Low-Cut (Clean Vocal Repeats)</span>
+            <span class="control-val" id="echoLowCutVal">200 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('echoLowCut', -20)">−</button>
+            <input type="range" id="echoLowCut" min="50" max="800" step="10" value="200" />
+            <button type="button" class="step-btn" onclick="stepSlider('echoLowCut', 20)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group" style="margin-bottom: 0;">
+          <div class="control-label">
+            <span>High-Cut / Warm Tone</span>
+            <span class="control-val" id="echoToneVal">3200 Hz</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('echoTone', -200)">−</button>
+            <input type="range" id="echoTone" min="800" max="8000" step="100" value="3200" />
+            <button type="button" class="step-btn" onclick="stepSlider('echoTone', 200)">+</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- A5. AUDIO ONLY RENDER, AUTO-NORMALIZE, LIMITER & LITE-TO-HQ DOWNLOAD PANEL -->
+    <div class="panel-card" id="panel-export">
+      <div class="panel-header">
+        <span class="panel-title">🎵 Audio Render, Normalize & Export</span>
+        <span id="audioTrimBadge" style="font-size:0.72rem; color:var(--gold);">Full Audio</span>
+      </div>
+
+      <div class="sub-section-box" style="margin-top:0; margin-bottom:10px;">
+        <div class="sub-section-title">
+          <span>🎚️ Auto-Normalize & Master Limiter</span>
+          <label class="switch-wrap">
+            <span>Auto-Normalize</span>
+            <input type="checkbox" class="toggle-switch" id="autoNormalizeToggle" checked />
+          </label>
+        </div>
+
+        <div class="control-group" id="normTargetGroup">
+          <div class="control-label">
+            <span>Normalize Target Peak Level</span>
+            <span class="control-val green" id="normTargetDbVal">-1.0 dB (90%)</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('normTargetDb', -0.5)">−</button>
+            <input type="range" class="green-slider" id="normTargetDb" min="-12" max="0" step="0.5" value="-1.0" />
+            <button type="button" class="step-btn" onclick="stepSlider('normTargetDb', 0.5)">+</button>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; padding-top:4px; border-top:1px solid var(--border);">
+          <span style="font-size:0.76rem; color:#d1d5db;">🛡️ Master Anti-Clip Limiter</span>
+          <label class="switch-wrap">
+            <span id="limiterStatusText">ON</span>
+            <input type="checkbox" class="toggle-switch" id="limiterToggle" checked />
+          </label>
+        </div>
+      </div>
+
+      <div class="preview-box">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size:0.82rem; font-weight:700; color:#fff;">🎧 Processed Audio Preview</span>
+          <span id="previewBadge" style="font-size:0.72rem; color:var(--gold);">Ready</span>
+        </div>
+
+        <div class="custom-dur-row">
+          <label for="customPreviewSec">Short Preview Sec:</label>
+          <input type="number" id="customPreviewSec" class="custom-dur-input" min="3" max="300" value="30" />
+          <button class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="document.getElementById('customPreviewSec').value=10">10s</button>
+          <button class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="document.getElementById('customPreviewSec').value=30">30s</button>
+          <button class="btn" style="padding:4px 8px; font-size:0.72rem;" onclick="document.getElementById('customPreviewSec').value=60">60s</button>
+        </div>
+
+        <div class="preview-btn-row">
+          <button class="btn" id="previewShortBtn">⚡ Short Preview</button>
+          <button class="btn btn-green" id="previewFullBtn">🎧 Preview Full / Selected</button>
+        </div>
+
+        <audio id="previewAudioPlayer" controls style="display:none;"></audio>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>📝 Custom Audio Export File Name</span></div>
+        <input type="text" id="audioExportFileName" class="text-input" placeholder="e.g., My_Naat_Studio3D" />
+      </div>
+
+      <div class="control-label"><span>Audio Download Quality (Ultra-Lite to Lossless)</span></div>
+      <div class="style-chip-grid" style="grid-template-columns: repeat(3, 1fr); margin-bottom: 10px;">
+        <button type="button" class="style-chip" id="fmtMp332" onclick="setExportFormat('mp3_32')">⚡ 32k Ultra-Lite</button>
+        <button type="button" class="style-chip" id="fmtMp364" onclick="setExportFormat('mp3_64')">📱 64k Voice</button>
+        <button type="button" class="style-chip" id="fmtMp3Std" onclick="setExportFormat('mp3_128')">🎵 128k Std</button>
+        <button type="button" class="style-chip active" id="fmtMp3High" onclick="setExportFormat('mp3_320')" style="grid-column: span 2;">💎 MP3 320k HQ</button>
+        <button type="button" class="style-chip" id="fmtWav" onclick="setExportFormat('wav')">💿 WAV Lossless</button>
+      </div>
+
+      <div class="est-info-pill" id="audioEstPill">
+        <span>⏳ Est. Time: <strong>--</strong></span>
+        <span>📦 Est. Size: <strong>--</strong></span>
+      </div>
+
+      <button class="btn btn-primary" id="fullRenderBtn" style="width:100%; padding:11px; font-size:0.88rem;">
+        🎵 Render & Download Audio Only
+      </button>
+
+      <div class="render-progress-wrap" id="renderProgressWrap">
+        <div class="render-progress-top">
+          <div class="progress-status" id="renderStatus">Rendering...</div>
+          <button class="btn btn-danger" id="cancelRenderBtn" style="padding:4px 10px; font-size:0.75rem;">✖ Cancel</button>
+        </div>
+        <div class="render-progress-bar">
+          <div class="render-progress-fill" id="renderProgressFill"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================= VIDEO STUDIO PANELS ================= -->
+
+    <!-- V1. 7 WAVE STYLES, MULTI-COLOR PICKER & POSITION PANEL -->
+    <div class="panel-card" id="panel-v-wave">
+      <div class="panel-header">
+        <span class="panel-title">🌊 Wave Styles, Colors & Position</span>
+      </div>
+
+      <div class="control-label"><span>Choose Wave Style (7 Styles)</span></div>
+      <div class="style-chip-grid">
+        <button type="button" class="style-chip active" id="style-smooth" onclick="setWaveStyle('smooth')">〰️ Smooth Wave</button>
+        <button type="button" class="style-chip" id="style-bars" onclick="setWaveStyle('bars')">📊 Mirror Bars</button>
+        <button type="button" class="style-chip" id="style-dual" onclick="setWaveStyle('dual')">✨ Dual Glow Wave</button>
+        <button type="button" class="style-chip" id="style-circular" onclick="setWaveStyle('circular')">⭕ Halo Ring (Circle)</button>
+        <button type="button" class="style-chip" id="style-neon" onclick="setWaveStyle('neon')">⚡ Neon Electric Line</button>
+        <button type="button" class="style-chip" id="style-peaks" onclick="setWaveStyle('peaks')">🏔️ 3D Mountain Peaks</button>
+        <button type="button" class="style-chip" id="style-particles" onclick="setWaveStyle('particles')" style="grid-column: span 2;">🌟 Floating Particle Dots + Wave</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>📍 Wave Vertical Position (0% Top — 50% Mid — 100% Bottom)</span>
+          <span class="control-val gold" id="wavePosYVal">100%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('wavePosY', -5)">−</button>
+          <input type="range" class="gold-slider" id="wavePosY" min="0" max="100" step="1" value="100" />
+          <button type="button" class="step-btn" onclick="stepSlider('wavePosY', 5)">+</button>
+        </div>
+      </div>
+
+      <div class="control-label"><span>🔄 Wave Growth Direction</span></div>
+      <div class="seg-group">
+        <button class="seg-btn active gold" id="flipBottom" onclick="setWaveFlip('bottom')">⬆️ Upward</button>
+        <button class="seg-btn" id="flipTop" onclick="setWaveFlip('top')">⬇️ Downward (Flipped)</button>
+        <button class="seg-btn" id="flipCenter" onclick="setWaveFlip('center')">↕️ Both (Mirror)</button>
+      </div>
+
+      <div class="control-label"><span>📍 Treble & Bass Position</span></div>
+      <div class="seg-group">
+        <button class="seg-btn active" id="posTrebleSide" onclick="setTreblePosition('sides')">🔊 Bass Center / Treble Sides</button>
+        <button class="seg-btn" id="posTrebleCenter" onclick="setTreblePosition('center')">✨ Treble Center / Bass Sides</button>
+      </div>
+
+      <div class="control-label"><span>🔁 Repeat Bass-Mid-Treble Pattern</span></div>
+      <div class="seg-group">
+        <button class="seg-btn active" id="rep1" onclick="setWaveRepeat(1)">1x Single</button>
+        <button class="seg-btn" id="rep2" onclick="setWaveRepeat(2)">2x Repeat</button>
+        <button class="seg-btn" id="rep3" onclick="setWaveRepeat(3)">3x Repeat</button>
+      </div>
+
+      <div class="color-picker-card">
+        <div class="control-label"><span>🎨 Primary Wave Color</span></div>
+        <div class="color-tools-row">
+          <input type="color" id="waveColor1" value="#f59e0b" />
+          <input type="text" id="waveColor1Hex" class="hex-input" value="#F59E0B" maxlength="7" />
+          <button type="button" class="btn btn-gold" style="padding:5px 8px; font-size:0.72rem; flex:1;" onclick="activateColorPicker(1)">💉 Pick from Image</button>
+        </div>
+        <div class="swatches-row" id="swatches1"></div>
+      </div>
+
+      <div class="color-picker-card">
+        <div class="control-label"><span>✨ Secondary / Glow Color</span></div>
+        <div class="color-tools-row">
+          <input type="color" id="waveColor2" value="#3b82f6" />
+          <input type="text" id="waveColor2Hex" class="hex-input" value="#3B82F6" maxlength="7" />
+          <button type="button" class="btn btn-primary" style="padding:5px 8px; font-size:0.72rem; flex:1;" onclick="activateColorPicker(2)">💉 Pick from Image</button>
+        </div>
+        <div class="swatches-row" id="swatches2"></div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>✨ Custom Wave Styling</span></div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Line Thickness (Stroke Width)</span>
+            <span class="control-val gold" id="waveThicknessVal">3px</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('waveThickness', -0.5)">−</button>
+            <input type="range" class="gold-slider" id="waveThickness" min="1" max="8" step="0.5" value="3" />
+            <button type="button" class="step-btn" onclick="stepSlider('waveThickness', 0.5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Glow Intensity (Neon Blur)</span>
+            <span class="control-val" id="waveGlowVal">14px</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('waveGlow', -2)">−</button>
+            <input type="range" id="waveGlow" min="0" max="30" step="1" value="14" />
+            <button type="button" class="step-btn" onclick="stepSlider('waveGlow', 2)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="control-label">
+            <span>Fill Opacity (Inside Color)</span>
+            <span class="control-val green" id="waveFillOpacityVal">45%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('waveFillOpacity', -5)">−</button>
+            <input type="range" class="green-slider" id="waveFillOpacity" min="0" max="100" step="5" value="45" />
+            <button type="button" class="step-btn" onclick="stepSlider('waveFillOpacity', 5)">+</button>
+          </div>
+        </div>
+
+        <div class="control-group" style="margin-bottom: 0;">
+          <div class="control-label">
+            <span>Curve Smoothness (Silky vs Sharp)</span>
+            <span class="control-val gold" id="waveSmoothnessVal">65%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('waveSmoothness', -10)">−</button>
+            <input type="range" class="gold-slider" id="waveSmoothness" min="0" max="100" step="10" value="65" />
+            <button type="button" class="step-btn" onclick="stepSlider('waveSmoothness', 10)">+</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- V2. BAND HEIGHTS, SEPARATE GATES & SMOOTH TRANSITION BLEND PANEL -->
+    <div class="panel-card" id="panel-v-bands">
+      <div class="panel-header">
+        <span class="panel-title">🎚️ Frequency Heights, Gates & Blend</span>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>🔗 Smooth Band Transition (No Sudden Steps)</span>
+          <span class="control-val purple" id="bandBlendVal">80%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('bandBlend', -10)">−</button>
+          <input type="range" class="purple-slider" id="bandBlend" min="0" max="100" step="5" value="80" />
+          <button type="button" class="step-btn" onclick="stepSlider('bandBlend', 10)">+</button>
+        </div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>🔈 Low Frequencies (Bass)</span></div>
+        <div class="control-group">
+          <div class="control-label">
+            <span>Bass Height</span>
+            <span class="control-val gold" id="bassHeightVal">100%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('bassHeight', -5)">−</button>
+            <input type="range" class="gold-slider" id="bassHeight" min="0" max="250" step="1" value="100" />
+            <button type="button" class="step-btn" onclick="stepSlider('bassHeight', 5)">+</button>
+          </div>
+        </div>
+        <div class="control-group" style="margin-bottom:0;">
+          <div class="control-label">
+            <span>🚪 Bass Gate (Min Volume Threshold)</span>
+            <span class="control-val purple" id="bassGateVal">12%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('bassGate', -2)">−</button>
+            <input type="range" class="purple-slider" id="bassGate" min="0" max="80" step="1" value="12" />
+            <button type="button" class="step-btn" onclick="stepSlider('bassGate', 2)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>🎙️ Mid Frequencies (Vocals)</span></div>
+        <div class="control-group">
+          <div class="control-label">
+            <span>Mid Height</span>
+            <span class="control-val green" id="midHeightVal">100%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('midHeight', -5)">−</button>
+            <input type="range" class="green-slider" id="midHeight" min="0" max="250" step="1" value="100" />
+            <button type="button" class="step-btn" onclick="stepSlider('midHeight', 5)">+</button>
+          </div>
+        </div>
+        <div class="control-group" style="margin-bottom:0;">
+          <div class="control-label">
+            <span>🚪 Mid Gate (Min Volume Threshold)</span>
+            <span class="control-val purple" id="midGateVal">10%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('midGate', -2)">−</button>
+            <input type="range" class="purple-slider" id="midGate" min="0" max="80" step="1" value="10" />
+            <button type="button" class="step-btn" onclick="stepSlider('midGate', 2)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>✨ High Frequencies (Treble)</span></div>
+        <div class="control-group">
+          <div class="control-label">
+            <span>Treble Height</span>
+            <span class="control-val" id="trebleHeightVal">100%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('trebleHeight', -5)">−</button>
+            <input type="range" id="trebleHeight" min="0" max="250" step="1" value="100" />
+            <button type="button" class="step-btn" onclick="stepSlider('trebleHeight', 5)">+</button>
+          </div>
+        </div>
+        <div class="control-group" style="margin-bottom:0;">
+          <div class="control-label">
+            <span>🚪 Treble Gate (Min Volume Threshold)</span>
+            <span class="control-val purple" id="trebleGateVal">12%</span>
+          </div>
+          <div class="slider-stepper-row">
+            <button type="button" class="step-btn" onclick="stepSlider('trebleGate', -2)">−</button>
+            <input type="range" class="purple-slider" id="trebleGate" min="0" max="80" step="1" value="12" />
+            <button type="button" class="step-btn" onclick="stepSlider('trebleGate', 2)">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="control-group" style="margin-top: 10px; margin-bottom: 0;">
+        <div class="control-label">
+          <span>⚡ Overall Sensitivity (Master Reactivity)</span>
+          <span class="control-val gold" id="waveSensVal">120%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('waveSens', -5)">−</button>
+          <input type="range" class="gold-slider" id="waveSens" min="30" max="250" step="1" value="120" />
+          <button type="button" class="step-btn" onclick="stepSlider('waveSens', 5)">+</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- V3. LAYERS, ARTWORK & TITLE/ARTIST TEXT PANEL -->
+    <div class="panel-card" id="panel-v-layers">
+      <div class="panel-header">
+        <span class="panel-title">🖼️ Layers, Artwork & Title/Artist</span>
+      </div>
+
+      <div class="grid-2col" style="margin-bottom: 8px;">
+        <button class="btn" onclick="document.getElementById('bgImageInput').click()">🌄 Background Image</button>
+        <button class="btn" onclick="document.getElementById('logoImageInput').click()">✨ Center Artwork/Logo</button>
+      </div>
+
+      <div class="grid-2col" style="margin-bottom: 10px;">
+        <button class="btn" id="clearBgBtn" style="font-size:0.7rem; padding:4px;">Clear BG</button>
+        <button class="btn" id="clearLogoBtn" style="font-size:0.7rem; padding:4px;">Clear Artwork</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Background Dark Overlay (0% = Original Bright)</span>
+          <span class="control-val" id="bgDimVal">20%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('bgDim', -5)">−</button>
+          <input type="range" id="bgDim" min="0" max="85" step="1" value="20" />
+          <button type="button" class="step-btn" onclick="stepSlider('bgDim', 5)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Background Blur</span>
+          <span class="control-val" id="bgBlurVal">0px</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('bgBlur', -1)">−</button>
+          <input type="range" id="bgBlur" min="0" max="20" step="1" value="0" />
+          <button type="button" class="step-btn" onclick="stepSlider('bgBlur', 1)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Center Artwork Size</span>
+          <span class="control-val gold" id="logoSizeVal">34%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('logoSize', -2)">−</button>
+          <input type="range" class="gold-slider" id="logoSize" min="10" max="80" step="1" value="34" />
+          <button type="button" class="step-btn" onclick="stepSlider('logoSize', 2)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Center Artwork Vertical Position</span>
+          <span class="control-val gold" id="logoYVal">42%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('logoY', -2)">−</button>
+          <input type="range" class="gold-slider" id="logoY" min="15" max="80" step="1" value="42" />
+          <button type="button" class="step-btn" onclick="stepSlider('logoY', 2)">+</button>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Center Artwork Opacity</span>
+          <span class="control-val green" id="logoOpacityVal">100%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('logoOpacity', -5)">−</button>
+          <input type="range" class="green-slider" id="logoOpacity" min="10" max="100" step="1" value="100" />
+          <button type="button" class="step-btn" onclick="stepSlider('logoOpacity', 5)">+</button>
+        </div>
+      </div>
+
+      <div class="sub-section-box">
+        <div class="sub-section-title"><span>✍️ Video Title & Artist Customization</span></div>
+        <div class="control-group">
+          <div class="control-label"><span>Video Title (Kalam / Track Name)</span></div>
+          <input type="text" id="vizTitleText" class="text-input" placeholder="e.g., Kalam / Recitation Title" />
+        </div>
+        <div class="control-group">
+          <div class="control-label"><span>Artist / Channel Name (Auto-saved in Settings)</span></div>
+          <input type="text" id="vizArtistText" class="text-input" placeholder="e.g., Abu Abdir Rahmaan / Channel Name" />
+        </div>
+        <div class="grid-2col" style="margin-bottom:0;">
+          <div>
+            <div class="control-label"><span>Font Style</span></div>
+            <select id="vizFontStyle" class="text-input" style="padding:6px;">
+              <option value="sans">Modern Sans</option>
+              <option value="serif">Classic Serif</option>
+              <option value="mono">Studio Mono</option>
+            </select>
+          </div>
+          <div>
+            <div class="control-label"><span>Title Color</span></div>
+            <input type="color" id="vizTitleColor" value="#ffffff" style="width:100%;" />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- V4. VIDEO RENDER & DOWNLOAD PANEL (WITH ULTRA-FAST DRAFT MODE!) -->
+    <div class="panel-card" id="panel-v-render">
+      <div class="panel-header">
+        <span class="panel-title">🚀 Render & Download Video</span>
+        <span id="videoTrimBadge" style="font-size:0.72rem; color:var(--gold);">Full Audio</span>
+      </div>
+
+      <div class="control-label"><span>Video Aspect Ratio</span></div>
+      <div class="seg-group">
+        <button class="seg-btn active purple" id="ratio16_9" onclick="setVideoRatio('16:9')">📺 16:9 YouTube</button>
+        <button class="seg-btn" id="ratio9_16" onclick="setVideoRatio('9:16')">📱 9:16 Reels</button>
+        <button class="seg-btn" id="ratio1_1" onclick="setVideoRatio('1:1')">🟩 1:1 Square</button>
+      </div>
+
+      <div class="control-label"><span>⚡ Render Speed & Video Quality</span></div>
+      <div class="seg-group">
+        <button class="seg-btn" id="vidQualFast" onclick="setVideoQualityPreset('fast')">⚡ Super Fast (360p•15fps)</button>
+        <button class="seg-btn active purple" id="vidQualStd" onclick="setVideoQualityPreset('std')">⚖️ Balanced (720p•24fps)</button>
+        <button class="seg-btn" id="vidQualHq" onclick="setVideoQualityPreset('hq')">💎 HD (1080p•30fps)</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>📝 Custom Video Export File Name</span></div>
+        <input type="text" id="videoExportFileName" class="text-input" placeholder="e.g., My_Naat_Visualizer_Video" />
+      </div>
+
+      <div class="est-info-pill" id="videoEstPill" style="border-color: rgba(168, 85, 247, 0.4); color: #e9d5ff;">
+        <span>⏳ Est. Fast Render: <strong>--</strong></span>
+        <span>📦 Est. MP4 Size: <strong>--</strong></span>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <button class="btn btn-purple" id="fastVideoRenderBtn" style="width:100%; padding:11px; font-size:0.88rem;">
+          ⚡ Fast Offline Video Render (MP4 + Processed Audio)
+        </button>
+
+        <button class="btn btn-green" id="liveVideoRecordBtn" style="width:100%; padding:10px; font-size:0.84rem;">
+          🔴 Real-Time Video Capture (Universal Browser Fallback)
+        </button>
+      </div>
+
+      <div class="render-progress-wrap" id="videoProgressWrap">
+        <div class="render-progress-top">
+          <div class="progress-status" id="videoRenderStatus">Preparing video...</div>
+          <button class="btn btn-danger" id="cancelVideoBtn" style="padding:4px 10px; font-size:0.75rem;">✖ Stop / Cancel</button>
+        </div>
+        <div class="render-progress-bar">
+          <div class="render-progress-fill" id="videoProgressFill"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOTTOM DOCK 1: AUDIO STUDIO TABS -->
+  <div class="bottom-dock audio-dock open" id="dock-group-audio">
+    <button class="dock-btn effect-on" id="dock-eq" onclick="togglePanel('eq')">
+      <span class="dot"></span>
+      <span>🎚️ 7-EQ</span>
+    </button>
+    <button class="dock-btn" id="dock-gate" onclick="togglePanel('gate')">
+      <span class="dot"></span>
+      <span>🚪 7-Gate</span>
+    </button>
+    <button class="dock-btn effect-on" id="dock-reverb" onclick="togglePanel('reverb')">
+      <span class="dot"></span>
+      <span>🌌 3D Hall</span>
+    </button>
+    <button class="dock-btn" id="dock-echo" onclick="togglePanel('echo')">
+      <span class="dot"></span>
+      <span>🔁 Echo</span>
+    </button>
+    <button class="dock-btn" id="dock-export" onclick="togglePanel('export')">
+      <span class="dot"></span>
+      <span>🎵 Audio</span>
+    </button>
+  </div>
+
+  <!-- BOTTOM DOCK 2: VIDEO STUDIO TABS -->
+  <div class="bottom-dock video-dock" id="dock-group-video">
+    <button class="dock-btn" id="dock-v-wave" onclick="togglePanel('v-wave')">
+      <span class="dot"></span>
+      <span>🌊 Wave</span>
+    </button>
+    <button class="dock-btn" id="dock-v-bands" onclick="togglePanel('v-bands')">
+      <span class="dot"></span>
+      <span>🎚️ Bands</span>
+    </button>
+    <button class="dock-btn" id="dock-v-layers" onclick="togglePanel('v-layers')">
+      <span class="dot"></span>
+      <span>🖼️ Layers</span>
+    </button>
+    <button class="dock-btn" id="dock-v-render" onclick="togglePanel('v-render')">
+      <span class="dot"></span>
+      <span>🚀 Video</span>
+    </button>
+  </div>
+
+  <!-- REDUCE / ADJUST VOLUME MODAL -->
+  <div class="modal-backdrop" id="reduceVolModal">
+    <div class="modal-card">
+      <div class="panel-header">
+        <span class="panel-title">🔉 Reduce / Adjust Selection Volume</span>
+        <button class="btn" id="closeReduceModalBtn" style="padding:4px 8px;">✖</button>
+      </div>
+
+      <p style="font-size:0.77rem; color:var(--text-muted); margin-bottom:10px;">
+        Selected hisse ki awaaz kam (ya zyada) karein bina poora silence kiye:
+      </p>
+
+      <div class="seg-group">
+        <button type="button" class="seg-btn" onclick="setSliderVal('selGainPct', 20)">20% (-14dB)</button>
+        <button type="button" class="seg-btn active" onclick="setSliderVal('selGainPct', 35)">35% (-9dB)</button>
+        <button type="button" class="seg-btn" onclick="setSliderVal('selGainPct', 50)">50% (-6dB)</button>
+        <button type="button" class="seg-btn" onclick="setSliderVal('selGainPct', 130)">130% (+2dB)</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label">
+          <span>Target Volume Level (100% = Original)</span>
+          <span class="control-val gold" id="selGainPctVal">35%</span>
+        </div>
+        <div class="slider-stepper-row">
+          <button type="button" class="step-btn" onclick="stepSlider('selGainPct', -5)">−</button>
+          <input type="range" class="gold-slider" id="selGainPct" min="0" max="200" step="5" value="35" />
+          <button type="button" class="step-btn" onclick="stepSlider('selGainPct', 5)">+</button>
+        </div>
+      </div>
+
+      <button class="btn btn-primary" id="applyReduceVolBtn" style="width:100%; padding:10px; font-size:0.86rem; margin-top:4px;">
+        ✅ Apply Volume Change to Selection
+      </button>
+    </div>
+  </div>
+
+  <!-- STUDIO SETTINGS MODAL -->
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal-card">
+      <div class="panel-header">
+        <span class="panel-title">⚙️ Studio Default Settings</span>
+        <button class="btn" id="closeSettingsBtn" style="padding:4px 8px;">✖</button>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>Default Artist / Channel Name (Auto-fills every time)</span></div>
+        <input type="text" id="defaultArtistInput" class="text-input" placeholder="e.g., Sufiyan Ibn Swaleh" />
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>Default Video Title (Optional)</span></div>
+        <input type="text" id="defaultTitleInput" class="text-input" placeholder="Leave blank to use audio file name" />
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>Default Startup Audio Preset</span></div>
+        <select id="defaultPresetSelect" class="text-input"></select>
+      </div>
+
+      <div class="control-group">
+        <div class="control-label"><span>Default Startup Video Preset</span></div>
+        <select id="defaultVideoPresetSelect" class="text-input"></select>
+      </div>
+
+      <button class="btn btn-green" id="saveSettingsBtn" style="width:100%; padding:10px; font-size:0.86rem; margin-top:4px;">
+        ✅ Save Default Settings
+      </button>
+    </div>
+  </div>
+
+  <!-- MODULAR JS FILES (LOAD IN EXACT ORDER) -->
+  <script src="presets.js"></script>
+  <script src="audio-engine.js"></script>
+  <script src="visualizer.js"></script>
+</body>
+</html>
