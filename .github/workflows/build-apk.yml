@@ -29,16 +29,35 @@ jobs:
 
       - name: Initialize Android Platform & Sync Web Files
         run: |
-          if [ ! -d "android" ]; then
-            npx cap add android
-          fi
+          npx cap add android
           npx cap sync android
 
-      - name: Enable Permissions & Hardware Acceleration in AndroidManifest
+      - name: Safely Configure AndroidManifest & SDK Versions
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          sed -i 's/<application /<application android:hardwareAccelerated="true" android:largeHeap="true" /g' "$MANIFEST"
-          sed -i 's/<uses-permission android:name="android.permission.INTERNET" \/>/<uses-permission android:name="android.permission.INTERNET" \/><uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" \/><uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" \/><uses-permission android:name="android.permission.READ_MEDIA_AUDIO" \/><uses-permission android:name="android.permission.READ_MEDIA_IMAGES" \/>/g' "$MANIFEST"
+          python3 -c '
+          import xml.etree.ElementTree as ET
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          app = root.find("application")
+          if app is not None:
+              app.set(ns + "hardwareAccelerated", "true")
+              app.set(ns + "largeHeap", "true")
+          perms = [
+              "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.WRITE_EXTERNAL_STORAGE",
+              "android.permission.READ_MEDIA_AUDIO",
+              "android.permission.READ_MEDIA_IMAGES"
+          ]
+          existing = {el.get(ns + "name") for el in root.findall("uses-permission")}
+          for p in perms:
+              if p not in existing:
+                  el = ET.SubElement(root, "uses-permission")
+                  el.set(ns + "name", p)
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          '
 
       - name: Build Debug APK with Gradle
         run: |
