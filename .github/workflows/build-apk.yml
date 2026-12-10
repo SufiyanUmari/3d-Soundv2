@@ -24,6 +24,9 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install Capacitor Dependencies
         run: npm install
 
@@ -32,8 +35,11 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Safely Configure AndroidManifest & SDK Versions
+      - name: Add Google Maven Mirror & Configure AndroidManifest
         run: |
+          # Replace Maven Central with Google's fast Maven Mirror to prevent 429 rate limits
+          find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
+
           python3 -c '
           import xml.etree.ElementTree as ET
           manifest_path = "android/app/src/main/AndroidManifest.xml"
@@ -63,7 +69,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --max-workers=2 --no-daemon
 
       - name: Upload Built APK Artifact
         uses: actions/upload-artifact@v4
