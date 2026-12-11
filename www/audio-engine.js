@@ -1,4 +1,4 @@
-// --- DIRECT NATIVE C++ FFMPEG ENGINE, INSTANT PREVIEW SAVER & ZERO-STUTTER PLAYBACK ---
+// --- DIRECT NATIVE C++ FFMPEG ENGINE, EXACT STUDIO SOUND, INSTANT PREVIEW SAVER & ZERO-STUTTER PLAYBACK ---
 
 const EQ_FREQS = [60, 170, 350, 1000, 3500, 8000, 14000];
 const EQ_LABELS = ['60Hz', '170Hz', '350Hz', '1kHz', '3.5kHz', '8kHz', '14kHz'];
@@ -322,10 +322,10 @@ function updateEstimatesUI() {
   if (!audioBuffer) return;
   const range = getTargetRange();
   const dur = range.durationSec;
-  const isNativeFFmpeg = !!(window.AndroidNativeSaver && window.AndroidNativeSaver.runNativeStudioRender);
+  const isNativeFFmpeg = !!(window.AndroidNativeSaver && window.AndroidNativeSaver.finishAndSave);
 
   let audioBytes = 0;
-  let estAudioSec = isNativeFFmpeg ? Math.max(2, dur * 0.035 + 1.0) : (dur * 0.07 + 1.0);
+  let estAudioSec = isNativeFFmpeg ? Math.max(2, dur * 0.05 + 1.0) : (dur * 0.08 + 1.0);
   if (exportFormat === 'wav') {
     audioBytes = dur * 44100 * 4;
   } else {
@@ -337,7 +337,7 @@ function updateEstimatesUI() {
   const audioPill = document.getElementById('audioEstPill');
   if (audioPill) {
     audioPill.innerHTML = `
-      <span>⚡ Native Est. Time: <strong>${formatDurationShort(estAudioSec)}</strong></span>
+      <span>⚡ Est. Time: <strong>${formatDurationShort(estAudioSec)}</strong></span>
       <span>📦 Est. Size: <strong>${formatBytesMB(audioBytes)}</strong></span>
     `;
   }
@@ -356,13 +356,13 @@ function updateEstimatesUI() {
   }
 }
 
-// --- CACHE UPLOADED FILE DIRECTLY IN ANDROID NATIVE STORAGE FOR INSTANT FFMPEG ---
+// --- CACHE UPLOADED FILE IN ANDROID NATIVE STORAGE ---
 async function cacheOriginalFileInNative(file) {
   if (!window.AndroidNativeSaver || typeof window.AndroidNativeSaver.beginStream !== 'function') return;
   try {
     const ext = (file.name.split('.').pop() || 'audio').replace(/[^a-zA-Z0-9]/g, '');
     window.AndroidNativeSaver.beginStream(`source_input.${ext}`);
-    const chunkSize = 524288; // 512 KB chunks
+    const chunkSize = 524288;
     let offset = 0;
     while (offset < file.size) {
       const slice = file.slice(offset, offset + chunkSize);
@@ -389,7 +389,6 @@ document.getElementById('audioFileInput').addEventListener('change', async (e) =
   lastPreviewWavBlob = null;
   hideSavePreviewButton();
 
-  // Start caching original file into Android native cache in background immediately
   sourceCachingPromise = cacheOriginalFileInNative(file);
 
   const settings = getStudioSettings();
@@ -872,12 +871,12 @@ function cleanupLiveAudio() {
   liveGraph = null;
 }
 
-// --- ZERO-STUTTER AUDIO GRAPH (SKIPS UNUSED NODES FOR SMOOTH REAL-TIME PLAYBACK) ---
+// --- ZERO-STUTTER STUDIO AUDIO GRAPH (IDENTICAL FOR LIVE PLAYBACK, PREVIEW & FINAL RENDER) ---
 function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   const allNodes = [];
   const track = (node) => { allNodes.push(node); return node; };
 
-  // 1. 7-Band Noise Cleaner Filters (Only active if toggled ON & has non-zero cuts)
+  // 1. 7-Band Noise Cleaner Filters
   const gateActive = document.getElementById('gateToggle').checked && !isBypassed;
   const hasGateCuts = gateCuts.some(v => v !== 0);
   let lastStage = inputNode;
@@ -897,7 +896,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
     lastStage = gateFilters[gateFilters.length - 1];
   }
 
-  // 2. 7-Band EQ (Only active if toggled ON)
+  // 2. 7-Band EQ
   const eqActive = document.getElementById('eqToggle').checked && !isBypassed;
   let eqNodes = null;
   if (eqActive) {
@@ -962,7 +961,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   masterGain.gain.value = parseFloat(document.getElementById('masterGain').value);
   dryGain.connect(masterGain);
 
-  // 5. BANDLAB MULTI-LAYER REVERB RACK (ONLY BUILDS ACTIVE CONVOLVERS TO PREVENT CPU STUTTER)
+  // 5. BANDLAB MULTI-LAYER REVERB RACK
   const rev1On = revMasterActive && document.getElementById('rev1Toggle').checked && parseFloat(document.getElementById('revMix').value) > 0;
   const rev2On = revMasterActive && document.getElementById('rev2Toggle').checked && parseFloat(document.getElementById('rev2Mix').value) > 0;
   const earlyVal = parseFloat(document.getElementById('earlyRef').value);
@@ -1282,7 +1281,6 @@ function stopAudio() {
 
 function trackProgress(nowTs = 0) {
   if (!isPlaying) return;
-  // Throttle DOM updates to ~25fps so audio thread never stutters
   if (nowTs - lastUiFrameTs >= 38) {
     lastUiFrameTs = nowTs;
     pauseOffset = audioCtx.currentTime - startTime;
@@ -1509,110 +1507,6 @@ function hideSavePreviewButton() {
   if (btn) btn.style.display = 'none';
 }
 
-// --- BUILD NATIVE C++ FFMPEG FILTER GRAPH FROM CURRENT STUDIO CONTROLS ---
-function buildNativeFFmpegFilterGraph() {
-  if (isBypassed) return "";
-  const filters = [];
-
-  // 1. Noise Cleaner (7-Band Cuts + Optional FFT Denoise)
-  const gateActive = document.getElementById('gateToggle').checked;
-  if (gateActive) {
-    const autoThresh = parseFloat(document.getElementById('autoGateThresh').value);
-    if (autoThresh > -80) {
-      const nr = Math.min(35, Math.max(6, Math.round((autoThresh + 80) * 0.8)));
-      filters.push(`afftdn=nr=${nr}:nf=-50`);
-    }
-    EQ_FREQS.forEach((freq, idx) => {
-      const cut = gateCuts[idx];
-      if (cut !== 0) {
-        filters.push(`equalizer=f=${freq}:t=q:w=1.6:g=${cut}`);
-      }
-    });
-  }
-
-  // 2. 7-Band EQ + Compressor
-  const eqActive = document.getElementById('eqToggle').checked;
-  if (eqActive) {
-    EQ_FREQS.forEach((freq, idx) => {
-      const g = eqGains[idx];
-      if (g !== 0) {
-        filters.push(`equalizer=f=${freq}:t=q:w=1.4:g=${g}`);
-      }
-    });
-    const compAmt = parseFloat(document.getElementById('compAmount').value) / 100;
-    if (compAmt > 0.05) {
-      const ratio = (1 + compAmt * 5).toFixed(2);
-      const thresh = Math.max(-24, Math.round(-24 * compAmt));
-      filters.push(`acompressor=threshold=${thresh}dB:ratio=${ratio}:attack=5:release=150`);
-    }
-  }
-
-  // 3. 3D Spatial Stereo Width + Dual-Layer Reverb
-  const revMasterActive = document.getElementById('revToggle').checked;
-  if (revMasterActive) {
-    const widthPct = parseFloat(document.getElementById('spatialWidth').value);
-    if (widthPct !== 100) {
-      const mult = (widthPct / 100).toFixed(2);
-      filters.push(`extrastereo=m=${mult}`);
-    }
-
-    const rev1On = document.getElementById('rev1Toggle').checked && parseFloat(document.getElementById('revMix').value) > 0;
-    const rev2On = document.getElementById('rev2Toggle').checked && parseFloat(document.getElementById('rev2Mix').value) > 0;
-
-    if (rev1On || rev2On) {
-      const preMs = Math.max(15, parseFloat(document.getElementById('revPredelay').value));
-      const d1 = parseFloat(document.getElementById('revDecay').value);
-      const mix1 = rev1On ? (parseFloat(document.getElementById('revMix').value) / 100) : 0;
-      const d2 = parseFloat(document.getElementById('rev2Decay').value);
-      const mix2 = rev2On ? (parseFloat(document.getElementById('rev2Mix').value) / 100) : 0;
-
-      const tapsMs = [];
-      const decays = [];
-      if (rev1On) {
-        const base = Math.round(preMs + (rev1Type === 'room' ? 28 : (rev1Type === 'cathedral' ? 75 : 48)));
-        const g1 = Math.min(0.68, mix1 * 0.65);
-        tapsMs.push(base, Math.round(base + d1 * 45), Math.round(base + d1 * 95), Math.round(base + d1 * 150));
-        decays.push(g1.toFixed(2), (g1 * 0.72).toFixed(2), (g1 * 0.48).toFixed(2), (g1 * 0.28).toFixed(2));
-      }
-      if (rev2On) {
-        const base2 = Math.round(preMs + (rev2Type === 'spring' ? 35 : 62));
-        const g2 = Math.min(0.62, mix2 * 0.58);
-        tapsMs.push(base2, Math.round(base2 + d2 * 60), Math.round(base2 + d2 * 125));
-        decays.push(g2.toFixed(2), (g2 * 0.65).toFixed(2), (g2 * 0.38).toFixed(2));
-      }
-
-      if (tapsMs.length > 0) {
-        filters.push(`aecho=0.88:0.85:${tapsMs.join('|')}:${decays.join('|')}`);
-      }
-    }
-  }
-
-  // 4. Echo Delay
-  const echoActive = document.getElementById('echoToggle').checked && parseFloat(document.getElementById('echoMix').value) > 0;
-  if (echoActive) {
-    const delayMs = Math.max(40, Math.round(parseFloat(document.getElementById('echoTime').value)));
-    const fb = Math.min(0.85, parseFloat(document.getElementById('echoFeedback').value) / 100);
-    const wet = Math.min(0.85, (parseFloat(document.getElementById('echoMix').value) / 100) * 0.85);
-    const tap1 = wet;
-    const tap2 = wet * fb;
-    const tap3 = wet * fb * fb;
-    filters.push(`aecho=0.9:0.88:${delayMs}|${delayMs * 2}|${delayMs * 3}:${tap1.toFixed(2)}|${tap2.toFixed(2)}|${tap3.toFixed(2)}`);
-  }
-
-  // 5. Master Gain & Auto-Normalize / Limiter
-  const mGain = parseFloat(document.getElementById('masterGain').value);
-  if (mGain !== 1.0) {
-    filters.push(`volume=${mGain.toFixed(2)}`);
-  }
-  if (document.getElementById('autoNormalizeToggle').checked) {
-    filters.push(`dynaudnorm=f=150:g=15:p=0.92`);
-  } else if (document.getElementById('limiterToggle').checked) {
-    filters.push(`alimiter=limit=0.95:attack=5:release=50`);
-  }
-
-  return filters.join(',');
-}
-
 // --- AUDIO RENDER ENGINE ---
 function setRenderUIState(isRendering, pct = 0, text = "") {
   const wrap = document.getElementById('renderProgressWrap');
@@ -1729,10 +1623,10 @@ document.getElementById('previewFullBtn').addEventListener('click', async () => 
   }
 });
 
-// Fast Chunked Stream to Native C++ FFmpeg Engine (Used for Edited Buffers / Instant Preview Save)
+// Fast Chunked Stream to Native C++ FFmpeg Engine (2MB Chunks for High Speed)
 async function streamWavToNativeFFmpeg(wavBlob, targetFileName, format, kbps, mimeType) {
   window.AndroidNativeSaver.beginStream("temp_render.wav");
-  const chunkSize = 524288; // 512 KB per chunk
+  const chunkSize = 2097152; // 2 MB per chunk
   let offset = 0;
   while (offset < wavBlob.size) {
     if (renderCancelled) return;
@@ -1744,7 +1638,7 @@ async function streamWavToNativeFFmpeg(wavBlob, targetFileName, format, kbps, mi
   window.AndroidNativeSaver.finishAndSave(targetFileName, format, kbps, mimeType);
 }
 
-// --- MAIN RENDER & DOWNLOAD BUTTON (DIRECT NATIVE C++ FFMPEG PIPELINE!) ---
+// --- MAIN RENDER & DOWNLOAD BUTTON (100% EXACT STUDIO SOUND + NATIVE FFMPEG MP3) ---
 document.getElementById('fullRenderBtn').addEventListener('click', async () => {
   if (!audioBuffer) return alert("پہلے کوئی آڈیو فائل اپ لوڈ کریں۔");
   const range = getTargetRange();
@@ -1762,65 +1656,25 @@ document.getElementById('fullRenderBtn').addEventListener('click', async () => {
   const mimeType = isWav ? 'audio/wav' : 'audio/mpeg';
 
   pauseAudio();
+  setRenderUIState(true, 25, `⚡ Rendering Exact 3D Studio Audio...`);
 
-  // Wait if background source caching is still finishing
-  if (sourceCachingPromise) {
-    setRenderUIState(true, 15, "⚡ Preparing Native C++ Source...");
-    await sourceCachingPromise;
-  }
-
-  const canUseDirectNative = !hasEditedBuffer &&
-    window.AndroidNativeSaver &&
-    typeof window.AndroidNativeSaver.runNativeStudioRender === 'function' &&
-    typeof window.AndroidNativeSaver.hasCachedSource === 'function' &&
-    window.AndroidNativeSaver.hasCachedSource();
-
-  // PATH 1: DIRECT NATIVE C++ FFMPEG STUDIO PIPELINE (AUDIOLAB SPEED - 5 MIN IN ~8-15s!)
-  if (canUseDirectNative) {
-    let simPct = 20;
-    const estTotal = Math.max(2, range.durationSec * 0.035 + 1.0);
-    setRenderUIState(true, simPct, `⚡ Native C++ FFmpeg Processing (${formatDurationShort(estTotal)})...`);
-
-    activeRenderTimer = setInterval(() => {
-      if (renderCancelled) return;
-      simPct = Math.min(92, simPct + 6);
-      const elapsed = (performance.now() - renderStartTs) / 1000;
-      setRenderUIState(true, simPct, `⚡ Native C++ FFmpeg: ${simPct}% (${elapsed.toFixed(1)}s)...`);
-    }, 500);
-
-    window.onNativeRenderComplete = (success, msg) => {
-      if (renderCancelled) return;
-      const totalSec = ((performance.now() - renderStartTs) / 1000).toFixed(1);
-      if (success) {
-        setRenderUIState(false, 100, `✅ Ready in ${totalSec}s! Choose folder to save.`);
-      } else {
-        setRenderUIState(false, 0, `❌ FFmpeg Error: ${msg}`);
-      }
-    };
-
-    const filterGraph = buildNativeFFmpegFilterGraph();
-    const startStr = range.isTrimmed ? range.startSec.toFixed(2) : "";
-    const durStr = range.isTrimmed ? range.durationSec.toFixed(2) : "";
-    window.AndroidNativeSaver.runNativeStudioRender(startStr, durStr, filterGraph, targetName, isWav ? 'wav' : 'mp3', kbps, mimeType);
-    return;
-  }
-
-  // PATH 2: EDITED BUFFER WITH NATIVE FFMPEG ENCODER
-  setRenderUIState(true, 25, `⚡ Processing audio...`);
   try {
+    // 1. Render using the EXACT WebAudio graph (Dual Convolver Reverb, Shimmer, Ping-Pong Echo, 7-Band EQ)
     const renderedBuf = await renderOfflineSegment(range.startSec, range.durationSec);
     if (renderCancelled) return;
 
+    // 2. Encode to MP3 via Native C++ FFmpeg & Open Folder Picker
     if (window.AndroidNativeSaver && typeof window.AndroidNativeSaver.finishAndSave === 'function') {
-      setRenderUIState(true, 75, `⚡ Native C++ FFmpeg Encoding (${kbps}kbps)...`);
+      setRenderUIState(true, 70, isWav ? "📦 Preparing WAV..." : `⚡ Native C++ FFmpeg MP3 (${kbps}kbps)...`);
+      await new Promise(r => setTimeout(r, 15));
       const wavBlob = audioBufferToWavBlob(renderedBuf);
       await streamWavToNativeFFmpeg(wavBlob, targetName, isWav ? 'wav' : 'mp3', kbps, mimeType);
       const totalSec = ((performance.now() - renderStartTs) / 1000).toFixed(1);
-      setRenderUIState(false, 100, `✅ Ready in ${totalSec}s! Choose folder to save.`);
+      setRenderUIState(false, 100, `✅ Exact Studio Audio Ready in ${totalSec}s! Choose folder.`);
       return;
     }
 
-    // PATH 3: WEB BROWSER FALLBACK
+    // 3. Web Browser Fallback
     if (isWav) {
       const blob = audioBufferToWavBlob(renderedBuf);
       await triggerDownload(blob, targetName);
