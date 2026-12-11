@@ -35,7 +35,7 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Inject Native FFmpeg Engine, Folder Picker & Android 16 Compatibility
+      - name: Inject Direct Native FFmpeg Engine, Folder Picker & Android 16 Compatibility
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
           sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 24/g' android/variables.gradle
@@ -75,7 +75,7 @@ jobs:
           with open("android/app/src/main/AndroidManifest.xml", "w") as f:
               f.write(xml)
 
-          # 3. Write Native Chunked FFmpeg + Folder-Picker Bridge into MainActivity.java
+          # 3. Write Direct Native FFmpeg Pipeline + Folder-Picker Bridge into MainActivity.java
           main_act = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)[0]
           with open(main_act, "r") as f:
               pkg_line = f.readline().strip()
@@ -101,8 +101,9 @@ jobs:
           public class MainActivity extends BridgeActivity {{
               private static final int CREATE_FILE_REQUEST_CODE = 9001;
               private File pendingOutputFile = null;
-              private FileOutputStream tempWavStream = null;
-              private File tempWavFile = null;
+              private FileOutputStream streamOut = null;
+              private File activeStreamFile = null;
+              private File cachedSourceFile = null;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {{
@@ -116,10 +117,10 @@ jobs:
                   @JavascriptInterface
                   public void beginStream(String tempName) {{
                       try {{
-                          if (tempWavStream != null) tempWavStream.close();
-                          tempWavFile = new File(getCacheDir(), tempName);
-                          if (tempWavFile.exists()) tempWavFile.delete();
-                          tempWavStream = new FileOutputStream(tempWavFile);
+                          if (streamOut != null) streamOut.close();
+                          activeStreamFile = new File(getCacheDir(), tempName);
+                          if (activeStreamFile.exists()) activeStreamFile.delete();
+                          streamOut = new FileOutputStream(activeStreamFile);
                       }} catch (Exception e) {{
                           e.printStackTrace();
                       }}
@@ -128,9 +129,9 @@ jobs:
                   @JavascriptInterface
                   public void writeChunk(String base64Chunk) {{
                       try {{
-                          if (tempWavStream != null) {{
+                          if (streamOut != null) {{
                               byte[] bytes = Base64.decode(base64Chunk, Base64.DEFAULT);
-                              tempWavStream.write(bytes);
+                              streamOut.write(bytes);
                           }}
                       }} catch (Exception e) {{
                           e.printStackTrace();
@@ -138,23 +139,91 @@ jobs:
                   }}
 
                   @JavascriptInterface
+                  public void finishSourceCache() {{
+                      try {{
+                          if (streamOut != null) {{
+                              streamOut.flush();
+                              streamOut.close();
+                              streamOut = null;
+                          }}
+                          cachedSourceFile = activeStreamFile;
+                      }} catch (Exception e) {{
+                          e.printStackTrace();
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public boolean hasCachedSource() {{
+                      return cachedSourceFile != null && cachedSourceFile.exists() && cachedSourceFile.length() > 0;
+                  }}
+
+                  @JavascriptInterface
+                  public void runNativeStudioRender(String startSec, String durationSec, String filterGraph, String targetFileName, String format, int kbps, String mimeType) {{
+                      new Thread(() -> {{
+                          try {{
+                              if (cachedSourceFile == null || !cachedSourceFile.exists()) {{
+                                  notifyJsRenderDone(false, "Source file not cached");
+                                  return;
+                              }}
+
+                              File outFile = new File(getCacheDir(), targetFileName);
+                              if (outFile.exists()) outFile.delete();
+
+                              StringBuilder cmd = new StringBuilder("-y ");
+                              if (startSec != null && !startSec.isEmpty() && durationSec != null && !durationSec.isEmpty()) {{
+                                  cmd.append("-ss ").append(startSec).append(" -t ").append(durationSec).append(" ");
+                              }}
+                              cmd.append("-i \\"").append(cachedSourceFile.getAbsolutePath()).append("\\" ");
+
+                              if (filterGraph != null && !filterGraph.trim().isEmpty()) {{
+                                  cmd.append("-af \\"").append(filterGraph).append("\\" ");
+                              }}
+
+                              if ("wav".equalsIgnoreCase(format)) {{
+                                  cmd.append("-ar 44100 -ac 2 -c:a pcm_s16le \\"").append(outFile.getAbsolutePath()).append("\\"");
+                              }} else {{
+                                  cmd.append("-ar 44100 -ac 2 -codec:a libmp3lame -b:a ").append(kbps).append("k -q:a 2 \\"").append(outFile.getAbsolutePath()).append("\\"");
+                              }}
+
+                              FFmpegSession session = FFmpegKit.execute(cmd.toString());
+                              if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists()) {{
+                                  pendingOutputFile = outFile;
+                                  notifyJsRenderDone(true, "OK");
+                                  runOnUiThread(() -> {{
+                                      Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                      intent.setType(mimeType);
+                                      intent.putExtra(Intent.EXTRA_TITLE, targetFileName);
+                                      startActivityForResult(intent, CREATE_FILE_REQUEST_CODE);
+                                  }});
+                              }} else {{
+                                  String logs = session.getFailStackTrace();
+                                  notifyJsRenderDone(false, logs != null ? logs : "FFmpeg failed");
+                              }}
+                          }} catch (Exception e) {{
+                              notifyJsRenderDone(false, e.getMessage());
+                          }}
+                      }}).start();
+                  }}
+
+                  @JavascriptInterface
                   public void finishAndSave(String targetFileName, String format, int kbps, String mimeType) {{
                       try {{
-                          if (tempWavStream != null) {{
-                              tempWavStream.flush();
-                              tempWavStream.close();
-                              tempWavStream = null;
+                          if (streamOut != null) {{
+                              streamOut.flush();
+                              streamOut.close();
+                              streamOut = null;
                           }}
-                          if (tempWavFile == null || !tempWavFile.exists()) return;
+                          if (activeStreamFile == null || !activeStreamFile.exists()) return;
 
                           if ("wav".equalsIgnoreCase(format)) {{
-                              pendingOutputFile = tempWavFile;
+                              pendingOutputFile = activeStreamFile;
                           }} else {{
                               File outFile = new File(getCacheDir(), targetFileName);
                               if (outFile.exists()) outFile.delete();
-                              String cmd = "-y -i \\"" + tempWavFile.getAbsolutePath() + "\\" -codec:a libmp3lame -b:a " + kbps + "k -q:a 2 \\"" + outFile.getAbsolutePath() + "\\"";
+                              String cmd = "-y -i \\"" + activeStreamFile.getAbsolutePath() + "\\" -codec:a libmp3lame -b:a " + kbps + "k -q:a 2 \\"" + outFile.getAbsolutePath() + "\\"";
                               FFmpegSession session = FFmpegKit.execute(cmd);
-                              tempWavFile.delete();
+                              activeStreamFile.delete();
                               if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists()) {{
                                   pendingOutputFile = outFile;
                               }} else {{
@@ -191,6 +260,18 @@ jobs:
                           runOnUiThread(() -> Toast.makeText(MainActivity.this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
                       }}
                   }}
+              }}
+
+              private void notifyJsRenderDone(boolean success, String msg) {{
+                  final String safeMsg = msg == null ? "" : msg.replace("'", "").replace("\\n", " ").replace("\\r", " ");
+                  runOnUiThread(() -> {{
+                      if (this.bridge != null && this.bridge.getWebView() != null) {{
+                          this.bridge.getWebView().evaluateJavascript(
+                              "if(window.onNativeRenderComplete) window.onNativeRenderComplete(" + success + ", '" + safeMsg + "');",
+                              null
+                          );
+                      }}
+                  }});
               }}
 
               @Override
