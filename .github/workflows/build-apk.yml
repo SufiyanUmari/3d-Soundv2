@@ -37,14 +37,13 @@ jobs:
 
       - name: Inject Native Folder Picker (SAF) & Android 16 Compatibility
         run: |
-          # 1. Use Google Maven Mirror to prevent 429 errors
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
-
-          # 2. Lower minSdkVersion to 21 (Android 5.0+)
           sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 21/g' android/variables.gradle
 
-          # 3. Enable v1 and v2 APK signing
-          python3 -c '
+          python3 - << 'PYEOF'
+          import glob
+
+          # 1. Enable v1 and v2 APK signing
           with open("android/app/build.gradle", "r") as f:
               gradle = f.read()
           signing_block = """
@@ -58,13 +57,11 @@ jobs:
           gradle = gradle.replace("buildTypes {", signing_block + "\n    buildTypes {")
           with open("android/app/build.gradle", "w") as f:
               f.write(gradle)
-          '
 
-          # 4. Configure AndroidManifest.xml with largeHeap & storage permissions
-          python3 -c '
+          # 2. Configure AndroidManifest.xml
           with open("android/app/src/main/AndroidManifest.xml", "r") as f:
               xml = f.read()
-          xml = xml.replace("<application", "<application android:hardwareAccelerated=\"true\" android:largeHeap=\"true\"")
+          xml = xml.replace("<application", '<application android:hardwareAccelerated="true" android:largeHeap="true"')
           perms = """
               <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
@@ -74,13 +71,13 @@ jobs:
           xml = xml.replace("</manifest>", perms + "\n</manifest>")
           with open("android/app/src/main/AndroidManifest.xml", "w") as f:
               f.write(xml)
-          '
 
-          # 5. Write Native Folder-Picker Bridge into MainActivity.java
-          MAIN_ACT=$(find android/app/src/main/java -name "MainActivity.java" | head -n 1)
-          PKG_LINE=$(head -n 1 "$MAIN_ACT")
-          cat << 'EOF' > "$MAIN_ACT"
-          PACKAGE_PLACEHOLDER
+          # 3. Write Native Folder-Picker Bridge into MainActivity.java
+          main_act = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)[0]
+          with open(main_act, "r") as f:
+              pkg_line = f.readline().strip()
+
+          java_code = f"""{pkg_line}
 
           import android.app.Activity;
           import android.content.Intent;
@@ -92,59 +89,61 @@ jobs:
           import com.getcapacitor.BridgeActivity;
           import java.io.OutputStream;
 
-          public class MainActivity extends BridgeActivity {
+          public class MainActivity extends BridgeActivity {{
               private static final int CREATE_FILE_REQUEST_CODE = 9001;
               private byte[] pendingFileBytes = null;
 
               @Override
-              public void onCreate(Bundle savedInstanceState) {
+              public void onCreate(Bundle savedInstanceState) {{
                   super.onCreate(savedInstanceState);
-                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                  if (this.bridge != null && this.bridge.getWebView() != null) {{
                       this.bridge.getWebView().addJavascriptInterface(new NativeSaverBridge(), "AndroidNativeSaver");
-                  }
-              }
+                  }}
+              }}
 
-              private class NativeSaverBridge {
+              private class NativeSaverBridge {{
                   @JavascriptInterface
-                  public void saveFile(String base64Data, String fileName, String mimeType) {
-                      try {
+                  public void saveFile(String base64Data, String fileName, String mimeType) {{
+                      try {{
                           pendingFileBytes = Base64.decode(base64Data, Base64.DEFAULT);
                           Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                           intent.addCategory(Intent.CATEGORY_OPENABLE);
                           intent.setType(mimeType);
                           intent.putExtra(Intent.EXTRA_TITLE, fileName);
                           startActivityForResult(intent, CREATE_FILE_REQUEST_CODE);
-                      } catch (Exception e) {
+                      }} catch (Exception e) {{
                           runOnUiThread(() -> Toast.makeText(MainActivity.this, "Save failed: " + e.getMessage(), Toast.LENGTH_LONG).show());
-                      }
-                  }
-              }
+                      }}
+                  }}
+              }}
 
               @Override
-              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
                   super.onActivityResult(requestCode, resultCode, data);
-                  if (requestCode == CREATE_FILE_REQUEST_CODE) {
-                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && pendingFileBytes != null) {
+                  if (requestCode == CREATE_FILE_REQUEST_CODE) {{
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && pendingFileBytes != null) {{
                           Uri uri = data.getData();
-                          try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-                              if (os != null) {
+                          try (OutputStream os = getContentResolver().openOutputStream(uri)) {{
+                              if (os != null) {{
                                   os.write(pendingFileBytes);
                                   os.flush();
-                                  Toast.makeText(this, "✅ Saved successfully!", Toast.LENGTH_LONG).show();
-                              }
-                          } catch (Exception e) {
-                              Toast.makeText(this, "❌ Error writing file: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                          } finally {
+                                  Toast.makeText(this, "Saved successfully!", Toast.LENGTH_LONG).show();
+                              }}
+                          }} catch (Exception e) {{
+                              Toast.makeText(this, "Error writing file: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                          }} finally {{
                               pendingFileBytes = null;
-                          }
-                      } else {
+                          }}
+                      }} else {{
                           pendingFileBytes = null;
-                      }
-                  }
-              }
-          }
-          EOF
-          sed -i "s|PACKAGE_PLACEHOLDER|$PKG_LINE|g" "$MAIN_ACT"
+                      }}
+                  }}
+              }}
+          }}
+          """
+          with open(main_act, "w") as f:
+              f.write(java_code)
+          PYEOF
 
       - name: Build Debug APK with Gradle
         run: |
