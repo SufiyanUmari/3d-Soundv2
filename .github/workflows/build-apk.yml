@@ -38,7 +38,7 @@ jobs:
       - name: Inject Native Folder Picker (SAF) & Android 16 Compatibility
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
-          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 21/g' android/variables.gradle
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 22/g' android/variables.gradle
 
           python3 - << 'PYEOF'
           import glob
