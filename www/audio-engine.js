@@ -1,4 +1,4 @@
-// --- TURBO AUDIO ENGINE + NATIVE C++ FFMPEG EXPORT & FOLDER PICKER ---
+// --- DIRECT NATIVE C++ FFMPEG ENGINE, INSTANT PREVIEW SAVER & ZERO-STUTTER PLAYBACK ---
 
 const EQ_FREQS = [60, 170, 350, 1000, 3500, 8000, 14000];
 const EQ_LABELS = ['60Hz', '170Hz', '350Hz', '1kHz', '3.5kHz', '8kHz', '14kHz'];
@@ -9,6 +9,9 @@ let studioMode = 'audio';
 let videoEngineEnabled = true;
 let audioCtx = null;
 let audioBuffer = null;
+let hasEditedBuffer = false;
+let sourceCachingPromise = null;
+let lastPreviewWavBlob = null;
 let undoBufferStack = [];
 let baseAudioName = "Processed_Audio";
 let isPlaying = false;
@@ -17,6 +20,7 @@ let startTime = 0;
 let pauseOffset = 0;
 let playStopAt = null;
 let animFrameId = null;
+let lastUiFrameTs = 0;
 let playSessionId = 0;
 
 let rev1Type = 'hall';
@@ -41,6 +45,7 @@ let initialEndRatio = 0;
 // Render Cancellation State
 let renderCancelled = false;
 let activeWorker = null;
+let activeRenderTimer = null;
 
 // Live Audio Nodes
 let sourceNode = null;
@@ -220,7 +225,7 @@ function updateEqBandValue(idx, rawVal) {
   const slider = document.getElementById(`eqSlider-${idx}`);
   if (slider) slider.value = clamped;
   document.getElementById(`eqDb-${idx}`).textContent = (clamped > 0 ? `+${clamped}` : clamped) + 'dB';
-  if (liveGraph && liveGraph.eqNodes[idx]) {
+  if (liveGraph && liveGraph.eqNodes && liveGraph.eqNodes[idx]) {
     liveGraph.eqNodes[idx].gain.value = document.getElementById('eqToggle').checked && !isBypassed ? clamped : 0;
   }
 }
@@ -295,10 +300,7 @@ function applyGatePreset(type) {
 
   document.getElementById('gateToggle').checked = (type !== 'reset');
   updateDockIndicators();
-  if (liveGraph && liveGraph.gateFilters) {
-    const active = document.getElementById('gateToggle').checked && !isBypassed;
-    liveGraph.gateFilters.forEach((f, idx) => { f.gain.value = active ? gateCuts[idx] : 0; });
-  }
+  if (isPlaying) playAudio();
 }
 
 // --- PRE-RENDER ESTIMATED TIME & FILE SIZE CALCULATOR ---
@@ -320,13 +322,12 @@ function updateEstimatesUI() {
   if (!audioBuffer) return;
   const range = getTargetRange();
   const dur = range.durationSec;
-  const isNativeFFmpeg = !!(window.AndroidNativeSaver && window.AndroidNativeSaver.finishAndSave);
+  const isNativeFFmpeg = !!(window.AndroidNativeSaver && window.AndroidNativeSaver.runNativeStudioRender);
 
   let audioBytes = 0;
-  let estAudioSec = isNativeFFmpeg ? (dur * 0.035 + 1.0) : (dur * 0.07 + 1.0);
+  let estAudioSec = isNativeFFmpeg ? Math.max(2, dur * 0.035 + 1.0) : (dur * 0.07 + 1.0);
   if (exportFormat === 'wav') {
     audioBytes = dur * 44100 * 4;
-    estAudioSec = dur * 0.03 + 0.5;
   } else {
     const kbpsMap = { mp3_32: 32, mp3_64: 64, mp3_128: 128, mp3_320: 320 };
     const kbps = kbpsMap[exportFormat] || 320;
@@ -336,7 +337,7 @@ function updateEstimatesUI() {
   const audioPill = document.getElementById('audioEstPill');
   if (audioPill) {
     audioPill.innerHTML = `
-      <span>⏳ Est. Time: <strong>${formatDurationShort(estAudioSec)}</strong></span>
+      <span>⚡ Native Est. Time: <strong>${formatDurationShort(estAudioSec)}</strong></span>
       <span>📦 Est. Size: <strong>${formatBytesMB(audioBytes)}</strong></span>
     `;
   }
@@ -355,6 +356,26 @@ function updateEstimatesUI() {
   }
 }
 
+// --- CACHE UPLOADED FILE DIRECTLY IN ANDROID NATIVE STORAGE FOR INSTANT FFMPEG ---
+async function cacheOriginalFileInNative(file) {
+  if (!window.AndroidNativeSaver || typeof window.AndroidNativeSaver.beginStream !== 'function') return;
+  try {
+    const ext = (file.name.split('.').pop() || 'audio').replace(/[^a-zA-Z0-9]/g, '');
+    window.AndroidNativeSaver.beginStream(`source_input.${ext}`);
+    const chunkSize = 524288; // 512 KB chunks
+    let offset = 0;
+    while (offset < file.size) {
+      const slice = file.slice(offset, offset + chunkSize);
+      const b64 = await blobToBase64(slice);
+      window.AndroidNativeSaver.writeChunk(b64);
+      offset += chunkSize;
+    }
+    window.AndroidNativeSaver.finishSourceCache();
+  } catch (e) {
+    console.warn("Native source cache warning:", e);
+  }
+}
+
 // --- FILE UPLOAD & AUDACITY ZOOMABLE WAVEFORM ---
 document.getElementById('uploadBtn').addEventListener('click', () => {
   document.getElementById('audioFileInput').click();
@@ -364,6 +385,12 @@ document.getElementById('audioFileInput').addEventListener('change', async (e) =
   const file = e.target.files[0];
   if (!file) return;
   baseAudioName = file.name.replace(/\.[^/.]+$/, "");
+  hasEditedBuffer = false;
+  lastPreviewWavBlob = null;
+  hideSavePreviewButton();
+
+  // Start caching original file into Android native cache in background immediately
+  sourceCachingPromise = cacheOriginalFileInNative(file);
 
   const settings = getStudioSettings();
   document.getElementById('audioExportFileName').value = `${baseAudioName}_Studio3D`;
@@ -373,7 +400,7 @@ document.getElementById('audioFileInput').addEventListener('change', async (e) =
   }
 
   if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
   }
   if (audioCtx.state === 'suspended') await audioCtx.resume();
 
@@ -522,6 +549,7 @@ function cloneAudioBuffer(buf) {
 function commitEditedBuffer(newBuf) {
   pauseAudio();
   audioBuffer = newBuf;
+  hasEditedBuffer = true;
   document.getElementById('durTime').textContent = formatTime(audioBuffer.duration);
   pauseOffset = Math.min(pauseOffset, audioBuffer.duration);
   updatePlayheadUI();
@@ -844,23 +872,24 @@ function cleanupLiveAudio() {
   liveGraph = null;
 }
 
-// --- OPTIMIZED ZERO-LOCK AUDIO GRAPH (SKIPS UNUSED CONVOLVERS FOR MAXIMUM SPEED) ---
+// --- ZERO-STUTTER AUDIO GRAPH (SKIPS UNUSED NODES FOR SMOOTH REAL-TIME PLAYBACK) ---
 function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   const allNodes = [];
   const track = (node) => { allNodes.push(node); return node; };
 
-  // 1. 7-Band Noise Cleaner Filters
+  // 1. 7-Band Noise Cleaner Filters (Only active if toggled ON & has non-zero cuts)
   const gateActive = document.getElementById('gateToggle').checked && !isBypassed;
+  const hasGateCuts = gateCuts.some(v => v !== 0);
   let lastStage = inputNode;
   let gateFilters = null;
 
-  if (!isOffline || gateActive) {
+  if (gateActive && hasGateCuts) {
     gateFilters = EQ_FREQS.map((freq, idx) => {
       const f = track(ctx.createBiquadFilter());
       f.type = idx === 0 ? 'lowshelf' : (idx === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking');
       f.frequency.value = freq;
       f.Q.value = 1.6;
-      f.gain.value = gateActive ? gateCuts[idx] : 0;
+      f.gain.value = gateCuts[idx];
       return f;
     });
     for (let i = 0; i < gateFilters.length - 1; i++) gateFilters[i].connect(gateFilters[i + 1]);
@@ -868,16 +897,16 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
     lastStage = gateFilters[gateFilters.length - 1];
   }
 
-  // 2. 7-Band EQ
+  // 2. 7-Band EQ (Only active if toggled ON)
   const eqActive = document.getElementById('eqToggle').checked && !isBypassed;
   let eqNodes = null;
-  if (!isOffline || eqActive) {
+  if (eqActive) {
     eqNodes = EQ_FREQS.map((freq, idx) => {
       const filter = track(ctx.createBiquadFilter());
       filter.type = idx === 0 ? 'lowshelf' : (idx === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking');
       filter.frequency.value = freq;
       filter.Q.value = 1.4;
-      filter.gain.value = eqActive ? eqGains[idx] : 0;
+      filter.gain.value = eqGains[idx];
       return filter;
     });
     for (let i = 0; i < eqNodes.length - 1; i++) eqNodes[i].connect(eqNodes[i + 1]);
@@ -933,14 +962,14 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   masterGain.gain.value = parseFloat(document.getElementById('masterGain').value);
   dryGain.connect(masterGain);
 
-  // 5. BANDLAB MULTI-LAYER REVERB RACK (ONLY BUILDS ACTIVE CONVOLVERS IN OFFLINE MODE!)
+  // 5. BANDLAB MULTI-LAYER REVERB RACK (ONLY BUILDS ACTIVE CONVOLVERS TO PREVENT CPU STUTTER)
   const rev1On = revMasterActive && document.getElementById('rev1Toggle').checked && parseFloat(document.getElementById('revMix').value) > 0;
   const rev2On = revMasterActive && document.getElementById('rev2Toggle').checked && parseFloat(document.getElementById('rev2Mix').value) > 0;
   const earlyVal = parseFloat(document.getElementById('earlyRef').value);
 
   let preDelay = null, convolver1 = null, rev1Gain = null, convolver2 = null, rev2Gain = null, shimmerBoost = null, earlyGain = null, revBus = null, revLowCut = null, revTargetFilter = null, revHighCut = null;
 
-  if (!isOffline || (revMasterActive && (rev1On || rev2On || earlyVal > 0))) {
+  if (revMasterActive && (rev1On || rev2On || earlyVal > 0)) {
     preDelay = track(ctx.createDelay(0.5));
     preDelay.delayTime.value = parseFloat(document.getElementById('revPredelay').value) / 1000;
     merger.connect(preDelay);
@@ -952,18 +981,18 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
     const duckAmt = parseFloat(document.getElementById('revDucking').value) / 100;
     revBus.gain.value = 1.0 - (duckAmt * 0.35);
 
-    if (!isOffline || rev1On) {
+    if (rev1On) {
       convolver1 = track(ctx.createConvolver());
       const decay1Sec = parseFloat(document.getElementById('revDecay').value);
       convolver1.buffer = createCustomSpaceImpulse(ctx, decay1Sec, hallWidthPct, rev1Type, diffusionPct);
       rev1Gain = track(ctx.createGain());
-      rev1Gain.gain.value = rev1On ? (parseFloat(document.getElementById('revMix').value) / 100) * 1.35 : 0;
+      rev1Gain.gain.value = (parseFloat(document.getElementById('revMix').value) / 100) * 1.35;
       preDelay.connect(convolver1);
       convolver1.connect(rev1Gain);
       rev1Gain.connect(revBus);
     }
 
-    if (!isOffline || rev2On) {
+    if (rev2On) {
       convolver2 = track(ctx.createConvolver());
       const decay2Sec = parseFloat(document.getElementById('rev2Decay').value);
       convolver2.buffer = createCustomSpaceImpulse(ctx, decay2Sec, hallWidthPct, rev2Type, diffusionPct);
@@ -972,18 +1001,18 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
       shimmerBoost.frequency.value = 3800;
       shimmerBoost.gain.value = rev2Type === 'shimmer' ? 7.5 : 0;
       rev2Gain = track(ctx.createGain());
-      rev2Gain.gain.value = rev2On ? (parseFloat(document.getElementById('rev2Mix').value) / 100) * 1.25 : 0;
+      rev2Gain.gain.value = (parseFloat(document.getElementById('rev2Mix').value) / 100) * 1.25;
       preDelay.connect(convolver2);
       convolver2.connect(shimmerBoost);
       shimmerBoost.connect(rev2Gain);
       rev2Gain.connect(revBus);
     }
 
-    if (!isOffline || earlyVal > 0) {
+    if (earlyVal > 0) {
       const earlyDelay = track(ctx.createDelay(0.1));
       earlyDelay.delayTime.value = 0.018;
       earlyGain = track(ctx.createGain());
-      earlyGain.gain.value = revMasterActive ? (earlyVal / 100) * 0.45 : 0;
+      earlyGain.gain.value = (earlyVal / 100) * 0.45;
       merger.connect(earlyDelay);
       earlyDelay.connect(earlyGain);
       earlyGain.connect(revBus);
@@ -1013,10 +1042,10 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   const echoActive = document.getElementById('echoToggle').checked && !isBypassed && parseFloat(document.getElementById('echoMix').value) > 0;
   let delayL = null, delayR = null, fbL = null, fbR = null, echoLowCut = null, echoTargetFilter = null, echoHighCut = null, echoWet = null;
 
-  if (!isOffline || echoActive) {
+  if (echoActive) {
     const delayTimeSec = parseFloat(document.getElementById('echoTime').value) / 1000;
     const feedbackVal = parseFloat(document.getElementById('echoFeedback').value) / 100;
-    const echoMixVal = echoActive ? (parseFloat(document.getElementById('echoMix').value) / 100) : 0;
+    const echoMixVal = parseFloat(document.getElementById('echoMix').value) / 100;
 
     echoLowCut = track(ctx.createBiquadFilter());
     echoLowCut.type = 'highpass';
@@ -1087,7 +1116,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode, isOffline = false) {
   masterGain.connect(limiter);
 
   let analyser = null;
-  if (!isOffline) {
+  if (!isOffline && studioMode === 'video' && videoEngineEnabled) {
     analyser = track(ctx.createAnalyser());
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.82;
@@ -1163,13 +1192,13 @@ function postProcessRenderedBuffer(buffer) {
   return buffer;
 }
 
-// --- 100% RELIABLE TRANSPORT CONTROLS ---
+// --- 100% RELIABLE ZERO-STUTTER TRANSPORT CONTROLS ---
 async function playAudio(stopAtSec = null, extraDest = null) {
   if (!audioBuffer) return;
 
   try {
     if (!audioCtx) {
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
     }
     if (audioCtx.state !== 'running') {
       await audioCtx.resume();
@@ -1217,6 +1246,7 @@ async function playAudio(stopAtSec = null, extraDest = null) {
   };
 
   cancelAnimationFrame(animFrameId);
+  lastUiFrameTs = 0;
   trackProgress();
 }
 
@@ -1250,17 +1280,20 @@ function stopAudio() {
   }
 }
 
-function trackProgress() {
+function trackProgress(nowTs = 0) {
   if (!isPlaying) return;
-  pauseOffset = audioCtx.currentTime - startTime;
-  updatePlayheadUI();
+  // Throttle DOM updates to ~25fps so audio thread never stutters
+  if (nowTs - lastUiFrameTs >= 38) {
+    lastUiFrameTs = nowTs;
+    pauseOffset = audioCtx.currentTime - startTime;
+    updatePlayheadUI();
 
-  if (studioMode === 'video' && videoEngineEnabled && liveGraph && liveGraph.analyser) {
-    liveGraph.analyser.getByteFrequencyData(liveFreqData);
-    const canvas = document.getElementById('vizPreviewCanvas');
-    renderVisualizerFrame(canvas.getContext('2d'), canvas.width, canvas.height, liveFreqData, audioCtx.currentTime);
+    if (studioMode === 'video' && videoEngineEnabled && liveGraph && liveGraph.analyser) {
+      liveGraph.analyser.getByteFrequencyData(liveFreqData);
+      const canvas = document.getElementById('vizPreviewCanvas');
+      renderVisualizerFrame(canvas.getContext('2d'), canvas.width, canvas.height, liveFreqData, audioCtx.currentTime);
+    }
   }
-
   animFrameId = requestAnimationFrame(trackProgress);
 }
 
@@ -1326,10 +1359,11 @@ bindLiveParam('compAmount', 'compVal', '%', v => {
 bindLiveParam('autoGateThresh', 'autoGateThreshVal', ' dB', () => {}, v => v <= -80 ? 'Off (-80 dB)' : `${v} dB`);
 
 bindLiveParam('spatialWidth', 'widthVal', '%', v => { liveGraph.sideGain.gain.value = 0.5 * (v / 100); });
-bindLiveParam('revPredelay', 'predelayVal', 'ms', v => { liveGraph.preDelay.delayTime.value = v / 1000; });
+bindLiveParam('revPredelay', 'predelayVal', 'ms', v => { if (liveGraph.preDelay) liveGraph.preDelay.delayTime.value = v / 1000; });
 bindLiveParam('earlyRef', 'earlyRefVal', '%', v => {
   const active = document.getElementById('revToggle').checked;
   if (liveGraph.earlyGain) liveGraph.earlyGain.gain.value = active ? (v / 100) * 0.45 : 0;
+  else if (isPlaying) playAudio();
 });
 bindLiveParam('revDucking', 'revDuckingVal', '%', v => {
   if (liveGraph.revBus) liveGraph.revBus.gain.value = 1.0 - ((v / 100) * 0.35);
@@ -1338,11 +1372,13 @@ bindLiveParam('revDucking', 'revDuckingVal', '%', v => {
 bindLiveParam('revMix', 'revMixVal', '%', v => {
   const active = document.getElementById('revToggle').checked && document.getElementById('rev1Toggle').checked;
   if (liveGraph.rev1Gain) liveGraph.rev1Gain.gain.value = active ? (v / 100) * 1.35 : 0;
+  else if (isPlaying && v > 0) playAudio();
 });
 
 bindLiveParam('rev2Mix', 'rev2MixVal', '%', v => {
   const active = document.getElementById('revToggle').checked && document.getElementById('rev2Toggle').checked;
   if (liveGraph.rev2Gain) liveGraph.rev2Gain.gain.value = active ? (v / 100) * 1.25 : 0;
+  else if (isPlaying && v > 0) playAudio();
 });
 
 bindLiveParam('revTargetFreq', 'revTargetFreqVal', ' Hz', v => { if (liveGraph.revTargetFilter) liveGraph.revTargetFilter.frequency.value = v; });
@@ -1392,6 +1428,7 @@ bindLiveParam('echoLowCut', 'echoLowCutVal', ' Hz', v => { if (liveGraph.echoLow
 bindLiveParam('echoTone', 'echoToneVal', ' Hz', v => { if (liveGraph.echoHighCut) liveGraph.echoHighCut.frequency.value = v; });
 bindLiveParam('echoMix', 'echoMixVal', '%', v => {
   if (liveGraph.echoWet) liveGraph.echoWet.gain.value = document.getElementById('echoToggle').checked ? (v / 100) : 0;
+  else if (isPlaying && v > 0) playAudio();
 });
 
 ['eqToggle', 'gateToggle', 'revToggle', 'rev1Toggle', 'rev2Toggle', 'echoToggle'].forEach(id => {
@@ -1432,7 +1469,151 @@ function sanitizeFileName(raw, fallback) {
   return clean || fallback;
 }
 
-// --- TURBO AUDIO-ONLY RENDER ENGINE (44.1kHz + NATIVE C++ FFMPEG) ---
+// --- INSTANT "SAVE READY PREVIEW" BUTTON (NO RE-RENDERING REQUIRED!) ---
+function showSavePreviewButton() {
+  let btn = document.getElementById('saveReadyPreviewBtn');
+  if (!btn) {
+    const player = document.getElementById('previewAudioPlayer');
+    btn = document.createElement('button');
+    btn.id = 'saveReadyPreviewBtn';
+    btn.type = 'button';
+    btn.className = 'btn';
+    btn.style.cssText = 'width:100%; margin-top:6px; background:linear-gradient(135deg,#10b981,#059669); color:#fff; font-weight:700; padding:9px 12px; border-radius:10px; border:none; cursor:pointer;';
+    btn.textContent = '💾 Save Ready Preview to Folder (Instant)';
+    btn.addEventListener('click', async () => {
+      if (!lastPreviewWavBlob) return alert("Pehle koi preview render karein.");
+      const outBase = sanitizeFileName(document.getElementById('audioExportFileName').value, `${baseAudioName}_Preview`);
+      const kbpsMap = { mp3_32: 32, mp3_64: 64, mp3_128: 128, mp3_320: 320 };
+      const kbps = kbpsMap[exportFormat] || 320;
+      const isWav = (exportFormat === 'wav');
+      const targetName = isWav ? `${outBase}_Preview.wav` : `${outBase}_Preview.mp3`;
+      const mimeType = isWav ? 'audio/wav' : 'audio/mpeg';
+
+      if (window.AndroidNativeSaver && typeof window.AndroidNativeSaver.finishAndSave === 'function') {
+        btn.textContent = '⏳ Saving Ready Preview...';
+        btn.disabled = true;
+        await streamWavToNativeFFmpeg(lastPreviewWavBlob, targetName, isWav ? 'wav' : 'mp3', kbps, mimeType);
+        btn.textContent = '💾 Save Ready Preview to Folder (Instant)';
+        btn.disabled = false;
+      } else {
+        await triggerDownload(lastPreviewWavBlob, `${outBase}_Preview.wav`);
+      }
+    });
+    player.parentNode.insertBefore(btn, player.nextSibling);
+  }
+  btn.style.display = 'block';
+}
+
+function hideSavePreviewButton() {
+  const btn = document.getElementById('saveReadyPreviewBtn');
+  if (btn) btn.style.display = 'none';
+}
+
+// --- BUILD NATIVE C++ FFMPEG FILTER GRAPH FROM CURRENT STUDIO CONTROLS ---
+function buildNativeFFmpegFilterGraph() {
+  if (isBypassed) return "";
+  const filters = [];
+
+  // 1. Noise Cleaner (7-Band Cuts + Optional FFT Denoise)
+  const gateActive = document.getElementById('gateToggle').checked;
+  if (gateActive) {
+    const autoThresh = parseFloat(document.getElementById('autoGateThresh').value);
+    if (autoThresh > -80) {
+      const nr = Math.min(35, Math.max(6, Math.round((autoThresh + 80) * 0.8)));
+      filters.push(`afftdn=nr=${nr}:nf=-50`);
+    }
+    EQ_FREQS.forEach((freq, idx) => {
+      const cut = gateCuts[idx];
+      if (cut !== 0) {
+        filters.push(`equalizer=f=${freq}:t=q:w=1.6:g=${cut}`);
+      }
+    });
+  }
+
+  // 2. 7-Band EQ + Compressor
+  const eqActive = document.getElementById('eqToggle').checked;
+  if (eqActive) {
+    EQ_FREQS.forEach((freq, idx) => {
+      const g = eqGains[idx];
+      if (g !== 0) {
+        filters.push(`equalizer=f=${freq}:t=q:w=1.4:g=${g}`);
+      }
+    });
+    const compAmt = parseFloat(document.getElementById('compAmount').value) / 100;
+    if (compAmt > 0.05) {
+      const ratio = (1 + compAmt * 5).toFixed(2);
+      const thresh = Math.max(-24, Math.round(-24 * compAmt));
+      filters.push(`acompressor=threshold=${thresh}dB:ratio=${ratio}:attack=5:release=150`);
+    }
+  }
+
+  // 3. 3D Spatial Stereo Width + Dual-Layer Reverb
+  const revMasterActive = document.getElementById('revToggle').checked;
+  if (revMasterActive) {
+    const widthPct = parseFloat(document.getElementById('spatialWidth').value);
+    if (widthPct !== 100) {
+      const mult = (widthPct / 100).toFixed(2);
+      filters.push(`extrastereo=m=${mult}`);
+    }
+
+    const rev1On = document.getElementById('rev1Toggle').checked && parseFloat(document.getElementById('revMix').value) > 0;
+    const rev2On = document.getElementById('rev2Toggle').checked && parseFloat(document.getElementById('rev2Mix').value) > 0;
+
+    if (rev1On || rev2On) {
+      const preMs = Math.max(15, parseFloat(document.getElementById('revPredelay').value));
+      const d1 = parseFloat(document.getElementById('revDecay').value);
+      const mix1 = rev1On ? (parseFloat(document.getElementById('revMix').value) / 100) : 0;
+      const d2 = parseFloat(document.getElementById('rev2Decay').value);
+      const mix2 = rev2On ? (parseFloat(document.getElementById('rev2Mix').value) / 100) : 0;
+
+      const tapsMs = [];
+      const decays = [];
+      if (rev1On) {
+        const base = Math.round(preMs + (rev1Type === 'room' ? 28 : (rev1Type === 'cathedral' ? 75 : 48)));
+        const g1 = Math.min(0.68, mix1 * 0.65);
+        tapsMs.push(base, Math.round(base + d1 * 45), Math.round(base + d1 * 95), Math.round(base + d1 * 150));
+        decays.push(g1.toFixed(2), (g1 * 0.72).toFixed(2), (g1 * 0.48).toFixed(2), (g1 * 0.28).toFixed(2));
+      }
+      if (rev2On) {
+        const base2 = Math.round(preMs + (rev2Type === 'spring' ? 35 : 62));
+        const g2 = Math.min(0.62, mix2 * 0.58);
+        tapsMs.push(base2, Math.round(base2 + d2 * 60), Math.round(base2 + d2 * 125));
+        decays.push(g2.toFixed(2), (g2 * 0.65).toFixed(2), (g2 * 0.38).toFixed(2));
+      }
+
+      if (tapsMs.length > 0) {
+        filters.push(`aecho=0.88:0.85:${tapsMs.join('|')}:${decays.join('|')}`);
+      }
+    }
+  }
+
+  // 4. Echo Delay
+  const echoActive = document.getElementById('echoToggle').checked && parseFloat(document.getElementById('echoMix').value) > 0;
+  if (echoActive) {
+    const delayMs = Math.max(40, Math.round(parseFloat(document.getElementById('echoTime').value)));
+    const fb = Math.min(0.85, parseFloat(document.getElementById('echoFeedback').value) / 100);
+    const wet = Math.min(0.85, (parseFloat(document.getElementById('echoMix').value) / 100) * 0.85);
+    const tap1 = wet;
+    const tap2 = wet * fb;
+    const tap3 = wet * fb * fb;
+    filters.push(`aecho=0.9:0.88:${delayMs}|${delayMs * 2}|${delayMs * 3}:${tap1.toFixed(2)}|${tap2.toFixed(2)}|${tap3.toFixed(2)}`);
+  }
+
+  // 5. Master Gain & Auto-Normalize / Limiter
+  const mGain = parseFloat(document.getElementById('masterGain').value);
+  if (mGain !== 1.0) {
+    filters.push(`volume=${mGain.toFixed(2)}`);
+  }
+  if (document.getElementById('autoNormalizeToggle').checked) {
+    filters.push(`dynaudnorm=f=150:g=15:p=0.92`);
+  } else if (document.getElementById('limiterToggle').checked) {
+    filters.push(`alimiter=limit=0.95:attack=5:release=50`);
+  }
+
+  return filters.join(',');
+}
+
+// --- AUDIO RENDER ENGINE ---
 function setRenderUIState(isRendering, pct = 0, text = "") {
   const wrap = document.getElementById('renderProgressWrap');
   const fill = document.getElementById('renderProgressFill');
@@ -1450,6 +1631,7 @@ function setRenderUIState(isRendering, pct = 0, text = "") {
     status.textContent = text;
   } else {
     cancelBtn.style.display = 'none';
+    if (activeRenderTimer) { clearInterval(activeRenderTimer); activeRenderTimer = null; }
     if (text) {
       wrap.style.display = 'block';
       fill.style.width = pct + '%';
@@ -1468,7 +1650,6 @@ document.getElementById('cancelRenderBtn').addEventListener('click', () => {
 });
 
 async function renderOfflineSegment(startSec, durationSec) {
-  // Use 44100 Hz (CD Quality) for fast offline processing
   const sampleRate = Math.min(44100, audioBuffer.sampleRate);
   const isFull = (startSec === 0 && durationSec >= audioBuffer.duration - 0.01);
   const tail = isFull ? 1.5 : 0.7;
@@ -1504,14 +1685,16 @@ document.getElementById('previewShortBtn').addEventListener('click', async () =>
     if (renderCancelled) return;
 
     const wavBlob = audioBufferToWavBlob(renderedBuf);
+    lastPreviewWavBlob = wavBlob;
     const url = URL.createObjectURL(wavBlob);
     const player = document.getElementById('previewAudioPlayer');
     player.src = url;
     player.style.display = 'block';
     player.play();
+    showSavePreviewButton();
 
     badge.textContent = `${Math.round(clipDur)}s Preview Ready`;
-    setRenderUIState(false, 100, `✅ ${Math.round(clipDur)}s Short Preview Ready!`);
+    setRenderUIState(false, 100, `✅ ${Math.round(clipDur)}s Preview Ready!`);
   } catch (err) {
     if (!renderCancelled) setRenderUIState(false, 0, "❌ Error: " + err.message);
   }
@@ -1531,11 +1714,13 @@ document.getElementById('previewFullBtn').addEventListener('click', async () => 
     if (renderCancelled) return;
 
     const wavBlob = audioBufferToWavBlob(renderedBuf);
+    lastPreviewWavBlob = wavBlob;
     const url = URL.createObjectURL(wavBlob);
     const player = document.getElementById('previewAudioPlayer');
     player.src = url;
     player.style.display = 'block';
     player.play();
+    showSavePreviewButton();
 
     badge.textContent = `${range.isTrimmed ? 'Selected' : 'Full'} (${formatTime(range.durationSec)})`;
     setRenderUIState(false, 100, "✅ Preview Ready!");
@@ -1544,10 +1729,10 @@ document.getElementById('previewFullBtn').addEventListener('click', async () => 
   }
 });
 
-// Fast Chunked Stream to Native C++ FFmpeg Engine
+// Fast Chunked Stream to Native C++ FFmpeg Engine (Used for Edited Buffers / Instant Preview Save)
 async function streamWavToNativeFFmpeg(wavBlob, targetFileName, format, kbps, mimeType) {
   window.AndroidNativeSaver.beginStream("temp_render.wav");
-  const chunkSize = 262144; // 256 KB per chunk (zero memory lag!)
+  const chunkSize = 524288; // 512 KB per chunk
   let offset = 0;
   while (offset < wavBlob.size) {
     if (renderCancelled) return;
@@ -1559,6 +1744,7 @@ async function streamWavToNativeFFmpeg(wavBlob, targetFileName, format, kbps, mi
   window.AndroidNativeSaver.finishAndSave(targetFileName, format, kbps, mimeType);
 }
 
+// --- MAIN RENDER & DOWNLOAD BUTTON (DIRECT NATIVE C++ FFMPEG PIPELINE!) ---
 document.getElementById('fullRenderBtn').addEventListener('click', async () => {
   if (!audioBuffer) return alert("پہلے کوئی آڈیو فائل اپ لوڈ کریں۔");
   const range = getTargetRange();
@@ -1569,24 +1755,64 @@ document.getElementById('fullRenderBtn').addEventListener('click', async () => {
 
   renderCancelled = false;
   const renderStartTs = performance.now();
-  setRenderUIState(true, 25, `⚡ Turbo Audio Processing...`);
+  const kbpsMap = { mp3_32: 32, mp3_64: 64, mp3_128: 128, mp3_320: 320 };
+  const kbps = kbpsMap[exportFormat] || 320;
+  const isWav = (exportFormat === 'wav');
+  const targetName = isWav ? `${outBase}.wav` : `${outBase}.mp3`;
+  const mimeType = isWav ? 'audio/wav' : 'audio/mpeg';
 
+  pauseAudio();
+
+  // Wait if background source caching is still finishing
+  if (sourceCachingPromise) {
+    setRenderUIState(true, 15, "⚡ Preparing Native C++ Source...");
+    await sourceCachingPromise;
+  }
+
+  const canUseDirectNative = !hasEditedBuffer &&
+    window.AndroidNativeSaver &&
+    typeof window.AndroidNativeSaver.runNativeStudioRender === 'function' &&
+    typeof window.AndroidNativeSaver.hasCachedSource === 'function' &&
+    window.AndroidNativeSaver.hasCachedSource();
+
+  // PATH 1: DIRECT NATIVE C++ FFMPEG STUDIO PIPELINE (AUDIOLAB SPEED - 5 MIN IN ~8-15s!)
+  if (canUseDirectNative) {
+    let simPct = 20;
+    const estTotal = Math.max(2, range.durationSec * 0.035 + 1.0);
+    setRenderUIState(true, simPct, `⚡ Native C++ FFmpeg Processing (${formatDurationShort(estTotal)})...`);
+
+    activeRenderTimer = setInterval(() => {
+      if (renderCancelled) return;
+      simPct = Math.min(92, simPct + 6);
+      const elapsed = (performance.now() - renderStartTs) / 1000;
+      setRenderUIState(true, simPct, `⚡ Native C++ FFmpeg: ${simPct}% (${elapsed.toFixed(1)}s)...`);
+    }, 500);
+
+    window.onNativeRenderComplete = (success, msg) => {
+      if (renderCancelled) return;
+      const totalSec = ((performance.now() - renderStartTs) / 1000).toFixed(1);
+      if (success) {
+        setRenderUIState(false, 100, `✅ Ready in ${totalSec}s! Choose folder to save.`);
+      } else {
+        setRenderUIState(false, 0, `❌ FFmpeg Error: ${msg}`);
+      }
+    };
+
+    const filterGraph = buildNativeFFmpegFilterGraph();
+    const startStr = range.isTrimmed ? range.startSec.toFixed(2) : "";
+    const durStr = range.isTrimmed ? range.durationSec.toFixed(2) : "";
+    window.AndroidNativeSaver.runNativeStudioRender(startStr, durStr, filterGraph, targetName, isWav ? 'wav' : 'mp3', kbps, mimeType);
+    return;
+  }
+
+  // PATH 2: EDITED BUFFER WITH NATIVE FFMPEG ENCODER
+  setRenderUIState(true, 25, `⚡ Processing audio...`);
   try {
-    pauseAudio();
     const renderedBuf = await renderOfflineSegment(range.startSec, range.durationSec);
     if (renderCancelled) return;
 
-    const hasNativeFFmpeg = !!(window.AndroidNativeSaver && typeof window.AndroidNativeSaver.finishAndSave === 'function');
-    const kbpsMap = { mp3_32: 32, mp3_64: 64, mp3_128: 128, mp3_320: 320 };
-    const kbps = kbpsMap[exportFormat] || 320;
-    const isWav = (exportFormat === 'wav');
-    const targetName = isWav ? `${outBase}.wav` : `${outBase}.mp3`;
-    const mimeType = isWav ? 'audio/wav' : 'audio/mpeg';
-
-    // PATH 1: NATIVE C++ FFMPEG ENGINE (AUDIOLAB SPEED!)
-    if (hasNativeFFmpeg) {
-      setRenderUIState(true, 75, isWav ? "📦 Preparing WAV..." : `⚡ Native C++ FFmpeg (${kbps}kbps)...`);
-      await new Promise(r => setTimeout(r, 15));
+    if (window.AndroidNativeSaver && typeof window.AndroidNativeSaver.finishAndSave === 'function') {
+      setRenderUIState(true, 75, `⚡ Native C++ FFmpeg Encoding (${kbps}kbps)...`);
       const wavBlob = audioBufferToWavBlob(renderedBuf);
       await streamWavToNativeFFmpeg(wavBlob, targetName, isWav ? 'wav' : 'mp3', kbps, mimeType);
       const totalSec = ((performance.now() - renderStartTs) / 1000).toFixed(1);
@@ -1594,26 +1820,14 @@ document.getElementById('fullRenderBtn').addEventListener('click', async () => {
       return;
     }
 
-    // PATH 2: WEB BROWSER FALLBACK
+    // PATH 3: WEB BROWSER FALLBACK
     if (isWav) {
-      setRenderUIState(true, 85, "📦 Packaging WAV...");
       const blob = audioBufferToWavBlob(renderedBuf);
-      if (renderCancelled) return;
       await triggerDownload(blob, targetName);
       setRenderUIState(false, 100, "✅ WAV Audio Ready!");
     } else {
-      const encStartTs = performance.now();
-      setRenderUIState(true, 45, `🚀 Encoding MP3 (${kbps}kbps)...`);
       const mp3Blob = await encodeMp3Fast(renderedBuf, kbps, (pct) => {
-        if (!renderCancelled) {
-          let etaText = "";
-          if (pct > 5) {
-            const elapsedSec = (performance.now() - encStartTs) / 1000;
-            const remSec = (elapsedSec / pct) * (100 - pct);
-            etaText = ` • ⏳ ${formatDurationShort(remSec)} left`;
-          }
-          setRenderUIState(true, 45 + Math.round(pct * 0.52), `🚀 MP3 (${kbps}k): ${pct}%${etaText}`);
-        }
+        if (!renderCancelled) setRenderUIState(true, 45 + Math.round(pct * 0.52), `🚀 MP3 (${kbps}k): ${pct}%`);
       });
       if (renderCancelled) return;
       await triggerDownload(mp3Blob, targetName);
