@@ -35,7 +35,7 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Inject Direct Native FFmpeg Engine, Folder Picker & Android 16 Compatibility
+      - name: Inject Dual-Mode Native FFmpeg (AFIR Convolution + Studio Master) & Folder Picker
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
           sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 24/g' android/variables.gradle
@@ -75,7 +75,7 @@ jobs:
           with open("android/app/src/main/AndroidManifest.xml", "w") as f:
               f.write(xml)
 
-          # 3. Write Direct Native FFmpeg Pipeline + Folder-Picker Bridge into MainActivity.java
+          # 3. Write Dual-Mode Native FFmpeg Bridge (AFIR Convolution + Studio Master) into MainActivity.java
           main_act = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)[0]
           with open(main_act, "r") as f:
               pkg_line = f.readline().strip()
@@ -153,12 +153,39 @@ jobs:
                   }}
 
                   @JavascriptInterface
+                  public void writeNamedCacheFile(String fileName, String base64Data) {{
+                      try {{
+                          byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                          File f = new File(getCacheDir(), fileName);
+                          if (f.exists()) f.delete();
+                          try (FileOutputStream fos = new FileOutputStream(f)) {{
+                              fos.write(bytes);
+                              fos.flush();
+                          }}
+                      }} catch (Exception e) {{
+                          e.printStackTrace();
+                      }}
+                  }}
+
+                  @JavascriptInterface
                   public boolean hasCachedSource() {{
                       return cachedSourceFile != null && cachedSourceFile.exists() && cachedSourceFile.length() > 0;
                   }}
 
                   @JavascriptInterface
-                  public void runNativeStudioRender(String startSec, String durationSec, String filterGraph, String targetFileName, String format, int kbps, String mimeType) {{
+                  public void runTurboAfirRender(
+                      String startSec,
+                      String durationSec,
+                      String preFilter,
+                      String irFileName,
+                      String wetGainStr,
+                      String dryGainStr,
+                      String postFilter,
+                      String targetFileName,
+                      String format,
+                      int kbps,
+                      String mimeType
+                  ) {{
                       new Thread(() -> {{
                           try {{
                               if (cachedSourceFile == null || !cachedSourceFile.exists()) {{
@@ -169,14 +196,38 @@ jobs:
                               File outFile = new File(getCacheDir(), targetFileName);
                               if (outFile.exists()) outFile.delete();
 
+                              File irFile = (irFileName != null && !irFileName.isEmpty()) ? new File(getCacheDir(), irFileName) : null;
+                              boolean useIr = (irFile != null && irFile.exists() && irFile.length() > 44);
+
                               StringBuilder cmd = new StringBuilder("-y ");
                               if (startSec != null && !startSec.isEmpty() && durationSec != null && !durationSec.isEmpty()) {{
                                   cmd.append("-ss ").append(startSec).append(" -t ").append(durationSec).append(" ");
                               }}
                               cmd.append("-i \\"").append(cachedSourceFile.getAbsolutePath()).append("\\" ");
 
-                              if (filterGraph != null && !filterGraph.trim().isEmpty()) {{
-                                  cmd.append("-af \\"").append(filterGraph).append("\\" ");
+                              if (useIr) {{
+                                  cmd.append("-i \\"").append(irFile.getAbsolutePath()).append("\\" ");
+                                  StringBuilder fc = new StringBuilder();
+                                  fc.append("[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo");
+                                  if (preFilter != null && !preFilter.trim().isEmpty()) {{
+                                      fc.append(",").append(preFilter);
+                                  }}
+                                  fc.append(",asplit=2[dry][wet_in];");
+                                  fc.append("[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[ir];");
+                                  fc.append("[wet_in][ir]afir=dry=0:wet=1[wet_conv];");
+                                  fc.append("[dry]volume=").append(dryGainStr).append("[dry_g];");
+                                  fc.append("[wet_conv]volume=").append(wetGainStr).append("[wet_g];");
+                                  fc.append("[dry_g][wet_g]amix=inputs=2:duration=first:normalize=0");
+                                  if (postFilter != null && !postFilter.trim().isEmpty()) {{
+                                      fc.append(",").append(postFilter);
+                                  }}
+                                  fc.append("[out]");
+                                  cmd.append("-filter_complex \\"").append(fc.toString()).append("\\" -map \\"[out]\\" ");
+                              }} else {{
+                                  StringBuilder af = new StringBuilder("aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo");
+                                  if (preFilter != null && !preFilter.trim().isEmpty()) af.append(",").append(preFilter);
+                                  if (postFilter != null && !postFilter.trim().isEmpty()) af.append(",").append(postFilter);
+                                  cmd.append("-af \\"").append(af.toString()).append("\\" ");
                               }}
 
                               if ("wav".equalsIgnoreCase(format)) {{
@@ -198,7 +249,7 @@ jobs:
                                   }});
                               }} else {{
                                   String logs = session.getFailStackTrace();
-                                  notifyJsRenderDone(false, logs != null ? logs : "FFmpeg failed");
+                                  notifyJsRenderDone(false, logs != null ? logs : "FFmpeg AFIR failed");
                               }}
                           }} catch (Exception e) {{
                               notifyJsRenderDone(false, e.getMessage());
