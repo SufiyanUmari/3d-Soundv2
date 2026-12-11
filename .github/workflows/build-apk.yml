@@ -35,17 +35,18 @@ jobs:
           npx cap add android
           npx cap sync android
 
-      - name: Inject Native Folder Picker (SAF) & Android 16 Compatibility
+      - name: Inject Native FFmpeg Engine, Folder Picker & Android 16 Compatibility
         run: |
           find android -name "*.gradle" -exec sed -i 's|mavenCentral()|maven { url "https://maven-central.storage-download.googleapis.com/maven2" }\n        mavenCentral()|g' {} +
-          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 22/g' android/variables.gradle
+          sed -i 's/minSdkVersion = [0-9]*/minSdkVersion = 24/g' android/variables.gradle
 
           python3 - << 'PYEOF'
           import glob
 
-          # 1. Enable v1 and v2 APK signing
+          # 1. Add v1/v2 signing & Native FFmpegKit (16KB page-size Android 16 compatible)
           with open("android/app/build.gradle", "r") as f:
               gradle = f.read()
+
           signing_block = """
               signingConfigs {
                   debug {
@@ -55,6 +56,8 @@ jobs:
               }
           """
           gradle = gradle.replace("buildTypes {", signing_block + "\n    buildTypes {")
+          gradle = gradle.replace("dependencies {", 'dependencies {\n    implementation "io.github.jamaismagic.ffmpeg:ffmpeg-kit-lts-16kb:6.1.5"')
+
           with open("android/app/build.gradle", "w") as f:
               f.write(gradle)
 
@@ -72,7 +75,7 @@ jobs:
           with open("android/app/src/main/AndroidManifest.xml", "w") as f:
               f.write(xml)
 
-          # 3. Write Native Folder-Picker Bridge into MainActivity.java
+          # 3. Write Native Chunked FFmpeg + Folder-Picker Bridge into MainActivity.java
           main_act = glob.glob("android/app/src/main/java/**/MainActivity.java", recursive=True)[0]
           with open(main_act, "r") as f:
               pkg_line = f.readline().strip()
@@ -86,26 +89,99 @@ jobs:
           import android.util.Base64;
           import android.webkit.JavascriptInterface;
           import android.widget.Toast;
+          import com.arthenica.ffmpegkit.FFmpegKit;
+          import com.arthenica.ffmpegkit.FFmpegSession;
+          import com.arthenica.ffmpegkit.ReturnCode;
           import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
           import java.io.OutputStream;
 
           public class MainActivity extends BridgeActivity {{
               private static final int CREATE_FILE_REQUEST_CODE = 9001;
-              private byte[] pendingFileBytes = null;
+              private File pendingOutputFile = null;
+              private FileOutputStream tempWavStream = null;
+              private File tempWavFile = null;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {{
                   super.onCreate(savedInstanceState);
                   if (this.bridge != null && this.bridge.getWebView() != null) {{
-                      this.bridge.getWebView().addJavascriptInterface(new NativeSaverBridge(), "AndroidNativeSaver");
+                      this.bridge.getWebView().addJavascriptInterface(new NativeFFmpegBridge(), "AndroidNativeSaver");
                   }}
               }}
 
-              private class NativeSaverBridge {{
+              private class NativeFFmpegBridge {{
+                  @JavascriptInterface
+                  public void beginStream(String tempName) {{
+                      try {{
+                          if (tempWavStream != null) tempWavStream.close();
+                          tempWavFile = new File(getCacheDir(), tempName);
+                          if (tempWavFile.exists()) tempWavFile.delete();
+                          tempWavStream = new FileOutputStream(tempWavFile);
+                      }} catch (Exception e) {{
+                          e.printStackTrace();
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public void writeChunk(String base64Chunk) {{
+                      try {{
+                          if (tempWavStream != null) {{
+                              byte[] bytes = Base64.decode(base64Chunk, Base64.DEFAULT);
+                              tempWavStream.write(bytes);
+                          }}
+                      }} catch (Exception e) {{
+                          e.printStackTrace();
+                      }}
+                  }}
+
+                  @JavascriptInterface
+                  public void finishAndSave(String targetFileName, String format, int kbps, String mimeType) {{
+                      try {{
+                          if (tempWavStream != null) {{
+                              tempWavStream.flush();
+                              tempWavStream.close();
+                              tempWavStream = null;
+                          }}
+                          if (tempWavFile == null || !tempWavFile.exists()) return;
+
+                          if ("wav".equalsIgnoreCase(format)) {{
+                              pendingOutputFile = tempWavFile;
+                          }} else {{
+                              File outFile = new File(getCacheDir(), targetFileName);
+                              if (outFile.exists()) outFile.delete();
+                              String cmd = "-y -i \\"" + tempWavFile.getAbsolutePath() + "\\" -codec:a libmp3lame -b:a " + kbps + "k -q:a 2 \\"" + outFile.getAbsolutePath() + "\\"";
+                              FFmpegSession session = FFmpegKit.execute(cmd);
+                              tempWavFile.delete();
+                              if (ReturnCode.isSuccess(session.getReturnCode()) && outFile.exists()) {{
+                                  pendingOutputFile = outFile;
+                              }} else {{
+                                  runOnUiThread(() -> Toast.makeText(MainActivity.this, "FFmpeg encode failed", Toast.LENGTH_LONG).show());
+                                  return;
+                              }}
+                          }}
+
+                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                          intent.setType(mimeType);
+                          intent.putExtra(Intent.EXTRA_TITLE, targetFileName);
+                          startActivityForResult(intent, CREATE_FILE_REQUEST_CODE);
+                      }} catch (Exception e) {{
+                          runOnUiThread(() -> Toast.makeText(MainActivity.this, "Error: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                      }}
+                  }}
+
                   @JavascriptInterface
                   public void saveFile(String base64Data, String fileName, String mimeType) {{
                       try {{
-                          pendingFileBytes = Base64.decode(base64Data, Base64.DEFAULT);
+                          byte[] data = Base64.decode(base64Data, Base64.DEFAULT);
+                          File outFile = new File(getCacheDir(), fileName);
+                          try (FileOutputStream fos = new FileOutputStream(outFile)) {{
+                              fos.write(data);
+                          }}
+                          pendingOutputFile = outFile;
                           Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                           intent.addCategory(Intent.CATEGORY_OPENABLE);
                           intent.setType(mimeType);
@@ -121,21 +197,28 @@ jobs:
               protected void onActivityResult(int requestCode, int resultCode, Intent data) {{
                   super.onActivityResult(requestCode, resultCode, data);
                   if (requestCode == CREATE_FILE_REQUEST_CODE) {{
-                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && pendingFileBytes != null) {{
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null && pendingOutputFile != null && pendingOutputFile.exists()) {{
                           Uri uri = data.getData();
-                          try (OutputStream os = getContentResolver().openOutputStream(uri)) {{
+                          try (FileInputStream fis = new FileInputStream(pendingOutputFile);
+                               OutputStream os = getContentResolver().openOutputStream(uri)) {{
                               if (os != null) {{
-                                  os.write(pendingFileBytes);
+                                  byte[] buf = new byte[65536];
+                                  int len;
+                                  while ((len = fis.read(buf)) != -1) {{
+                                      os.write(buf, 0, len);
+                                  }}
                                   os.flush();
                                   Toast.makeText(this, "Saved successfully!", Toast.LENGTH_LONG).show();
                               }}
                           }} catch (Exception e) {{
-                              Toast.makeText(this, "Error writing file: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                              Toast.makeText(this, "Write error: " + e.getMessage(), Toast.LENGTH_LONG).show();
                           }} finally {{
-                              pendingFileBytes = null;
+                              pendingOutputFile.delete();
+                              pendingOutputFile = null;
                           }}
                       }} else {{
-                          pendingFileBytes = null;
+                          if (pendingOutputFile != null) pendingOutputFile.delete();
+                          pendingOutputFile = null;
                       }}
                   }}
               }}
