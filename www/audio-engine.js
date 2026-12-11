@@ -1,4 +1,4 @@
-// --- ZERO-LOCK AUDIO ENGINE, BANDLAB DUAL REVERB RACK, AUDACITY EDITOR & EXPORT ---
+// --- ZERO-LOCK AUDIO ENGINE, BANDLAB DUAL REVERB RACK, AUDACITY EDITOR & NATIVE SAVE EXPORT ---
 
 const EQ_FREQS = [60, 170, 350, 1000, 3500, 8000, 14000];
 const EQ_LABELS = ['60Hz', '170Hz', '350Hz', '1kHz', '3.5kHz', '8kHz', '14kHz'];
@@ -341,7 +341,6 @@ function updateEstimatesUI() {
     `;
   }
 
-  // Video estimate based on selected quality preset
   const qCfg = getVideoQualityConfig();
   const videoBytes = (dur * (qCfg.bitrate + qCfg.audioBitrate)) / 8;
   const speedMult = qCfg.id === 'fast' ? 0.14 : (qCfg.id === 'std' ? 0.35 : 0.65);
@@ -783,19 +782,16 @@ function createCustomSpaceImpulse(ctx, duration, hallWidthPct = 85, spaceType = 
     const n = i / length;
     const env = Math.pow(1 - n, decayRate);
 
-    // Lower diffusion adds subtle rhythmic grain; high diffusion is silky smooth
     const grainGate = (density < 0.8 && Math.random() > density) ? 0.25 : 1.0;
 
     let noiseL = (Math.random() * 2 - 1) * env * grainGate;
     let noiseR = (Math.random() * 2 - 1) * env * grainGate;
 
     if (spaceType === 'shimmer') {
-      // Harmonic shimmer modulation
       const mod = 1.0 + 0.35 * Math.sin(i * 0.19) + 0.25 * Math.cos(i * 0.38);
       noiseL *= mod;
       noiseR *= mod;
     } else if (spaceType === 'spring') {
-      // Vintage spring chirp modulation
       const chirp = Math.sin(i * 0.08 * (1 - n * 0.5));
       noiseL = (noiseL * 0.65) + (chirp * env * 0.35);
       noiseR = (noiseR * 0.65) - (chirp * env * 0.35);
@@ -856,7 +852,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode) {
   const allNodes = [];
   const track = (node) => { allNodes.push(node); return node; };
 
-  // 1. 7-Band Noise Cleaner Filters (Lightweight BiquadFilters - Zero Compressor Pool Lock!)
+  // 1. 7-Band Noise Cleaner Filters
   const gateActive = document.getElementById('gateToggle').checked && !isBypassed;
   const gateFilters = EQ_FREQS.map((freq, idx) => {
     const f = track(ctx.createBiquadFilter());
@@ -884,7 +880,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode) {
   for (let i = 0; i < eqNodes.length - 1; i++) eqNodes[i].connect(eqNodes[i + 1]);
   gateFilters[gateFilters.length - 1].connect(eqNodes[0]);
 
-  // 3. Vocal Compressor (Single dedicated compressor)
+  // 3. Vocal Compressor
   const compressor = track(ctx.createDynamicsCompressor());
   const compAmt = eqActive ? parseFloat(document.getElementById('compAmount').value) / 100 : 0;
   compressor.threshold.value = -24 * compAmt;
@@ -936,7 +932,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode) {
   const hallWidthPct = parseFloat(document.getElementById('hallWidth').value);
   const diffusionPct = parseFloat(document.getElementById('revDiffusion').value);
 
-  // Unit 1: Primary Space (Hall / Room / Cathedral)
+  // Unit 1: Primary Space
   const convolver1 = track(ctx.createConvolver());
   const decay1Sec = parseFloat(document.getElementById('revDecay').value);
   convolver1.buffer = createCustomSpaceImpulse(ctx, decay1Sec, hallWidthPct, rev1Type, diffusionPct);
@@ -948,7 +944,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode) {
   preDelay.connect(convolver1);
   convolver1.connect(rev1Gain);
 
-  // Unit 2: Parallel Layer (Plate / Shimmer / Spring)
+  // Unit 2: Parallel Layer
   const convolver2 = track(ctx.createConvolver());
   const decay2Sec = parseFloat(document.getElementById('rev2Decay').value);
   convolver2.buffer = createCustomSpaceImpulse(ctx, decay2Sec, hallWidthPct, rev2Type, diffusionPct);
@@ -966,7 +962,7 @@ function buildAudioGraph(ctx, inputNode, destinationNode) {
   convolver2.connect(shimmerBoost);
   shimmerBoost.connect(rev2Gain);
 
-  // Early Reflections Tap (Short stereo reflection for immediate room presence)
+  // Early Reflections Tap
   const earlyDelay = track(ctx.createDelay(0.1));
   earlyDelay.delayTime.value = 0.018;
   const earlyGain = track(ctx.createGain());
@@ -1102,7 +1098,6 @@ function postProcessRenderedBuffer(buffer) {
   const gateActive = document.getElementById('gateToggle').checked && !isBypassed;
   const gateThreshDb = parseFloat(document.getElementById('autoGateThresh').value);
 
-  // 1. Smooth Auto-Silence Gate if enabled and threshold > -80dB
   if (gateActive && gateThreshDb > -80) {
     const threshLin = Math.pow(10, gateThreshDb / 20);
     const sr = buffer.sampleRate;
@@ -1126,7 +1121,6 @@ function postProcessRenderedBuffer(buffer) {
     }
   }
 
-  // 2. Auto-Normalize Peak Level
   if (document.getElementById('autoNormalizeToggle').checked && !isBypassed) {
     const targetDb = parseFloat(document.getElementById('normTargetDb').value);
     const targetLinear = Math.pow(10, targetDb / 20);
@@ -1153,7 +1147,7 @@ function postProcessRenderedBuffer(buffer) {
   return buffer;
 }
 
-// --- 100% RELIABLE TRANSPORT CONTROLS (PLAYS 2ND, 3RD, 4TH+ TIMES CLEANLY) ---
+// --- 100% RELIABLE TRANSPORT CONTROLS ---
 async function playAudio(stopAtSec = null, extraDest = null) {
   if (!audioBuffer) return;
 
@@ -1554,8 +1548,8 @@ document.getElementById('fullRenderBtn').addEventListener('click', async () => {
       setRenderUIState(true, 85, "📦 Packaging Lossless WAV (~1s left)...");
       const blob = audioBufferToWavBlob(renderedBuf);
       if (renderCancelled) return;
-      triggerDownload(blob, `${outBase}.wav`);
-      setRenderUIState(false, 100, "✅ WAV Audio Download Started!");
+      await triggerDownload(blob, `${outBase}.wav`);
+      setRenderUIState(false, 100, "✅ WAV Audio Ready!");
     } else {
       const kbpsMap = { mp3_32: 32, mp3_64: 64, mp3_128: 128, mp3_320: 320 };
       const kbps = kbpsMap[exportFormat] || 320;
@@ -1573,7 +1567,7 @@ document.getElementById('fullRenderBtn').addEventListener('click', async () => {
         }
       });
       if (renderCancelled) return;
-      triggerDownload(mp3Blob, `${outBase}.mp3`);
+      await triggerDownload(mp3Blob, `${outBase}.mp3`);
       const totalSec = ((performance.now() - renderStartTs) / 1000).toFixed(1);
       setRenderUIState(false, 100, `✅ MP3 (${kbps}kbps) Ready in ${totalSec}s!`);
     }
@@ -1689,7 +1683,34 @@ function audioBufferToWavBlob(buffer) {
   return new Blob([arrayBuffer], { type: 'audio/wav' });
 }
 
-function triggerDownload(blob, filename) {
+// --- NATIVE ANDROID FOLDER PICKER + WEB BROWSER FALLBACK ---
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const dataUrl = reader.result || "";
+      const base64 = dataUrl.split(',')[1] || "";
+      resolve(base64);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function triggerDownload(blob, filename) {
+  // 1. Inside Android APK: Open Native Android Folder / "Save As" Picker
+  if (window.AndroidNativeSaver && typeof window.AndroidNativeSaver.saveFile === 'function') {
+    try {
+      const base64Data = await blobToBase64(blob);
+      const mimeType = blob.type || (filename.endsWith('.mp4') ? 'video/mp4' : (filename.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg'));
+      window.AndroidNativeSaver.saveFile(base64Data, filename, mimeType);
+      return;
+    } catch (err) {
+      alert("❌ Native Save Error: " + err.message);
+    }
+  }
+
+  // 2. Fallback for PC / Mobile Web Browser
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
